@@ -1,0 +1,308 @@
+// Shared domain types for Wardrobe AI.
+// These mirror backend/models.py exactly (snake_case field names are intentional).
+
+export type Category = 'Tops' | 'Bottoms' | 'Footwear' | 'Accessories';
+export const CATEGORIES: Category[] = ['Tops', 'Bottoms', 'Footwear', 'Accessories'];
+
+export type ItemStatus = 'Clean' | 'In Laundry';
+
+export type Season = 'All-Season' | 'Summer' | 'Winter' | 'Monsoon' | 'Spring/Autumn';
+export const SEASONS: Season[] = ['All-Season', 'Summer', 'Winter', 'Monsoon', 'Spring/Autumn'];
+
+export type Occasion =
+  | 'College / Everyday'
+  | 'Smart Casual'
+  | 'Party / Night Out'
+  | 'Formal / Presentation'
+  | 'Ethnic / Festive';
+export const OCCASIONS: Occasion[] = [
+  'College / Everyday',
+  'Smart Casual',
+  'Party / Night Out',
+  'Formal / Presentation',
+  'Ethnic / Festive',
+];
+
+export type Mood = 'Minimal & Clean' | 'Streetwear' | 'Bold' | 'Cozy' | 'Sharp';
+export const MOODS: Mood[] = ['Minimal & Clean', 'Streetwear', 'Bold', 'Cozy', 'Sharp'];
+
+export type Formality = 'Casual' | 'Smart Casual' | 'Formal' | 'Athleisure' | 'Festive';
+export const FORMALITIES: Formality[] = ['Casual', 'Smart Casual', 'Formal', 'Athleisure', 'Festive'];
+
+/** Common garment types per category (free text is allowed, these drive icons & try-on shapes). */
+export const ITEM_TYPES: Record<Category, string[]> = {
+  Tops: ['T-Shirt', 'Shirt', 'Polo', 'Overshirt', 'Sweatshirt', 'Hoodie', 'Sweater', 'Jacket', 'Blazer', 'Kurta', 'Top', 'Dress'],
+  Bottoms: ['Jeans', 'Trousers', 'Chinos', 'Cargo Pants', 'Shorts', 'Joggers', 'Skirt'],
+  Footwear: ['Sneakers', 'Boots', 'Loafers', 'Sandals', 'Heels', 'Formal Shoes'],
+  Accessories: ['Sunglasses', 'Glasses', 'Watch', 'Belt', 'Bag', 'Cap', 'Scarf', 'Jewellery'],
+};
+
+/** Tops whose type is one of these are treated as an outer layer (jacket slot) by the stylist. */
+export const OUTERWEAR_TYPES = ['Jacket', 'Blazer', 'Hoodie', 'Overshirt', 'Sweater', 'Sweatshirt'];
+
+export interface WardrobeItem {
+  id: string;
+  name: string;
+  category: Category;
+  type: string;
+  color: string; // human color name, e.g. "Olive Plaid"
+  color_hex: string; // "#RRGGBB"
+  season: Season;
+  occasion: Occasion; // primary occasion
+  formality: Formality;
+  warmth: number; // 0 (accessory / none) .. 5 (heavy layer)
+  status: ItemStatus;
+  wear_count: number;
+  image_url: string; // absolute URL, "/uploads/..." path, or data: URL (offline mode)
+  last_worn: string | null; // ISO timestamp
+  created_at: string; // ISO timestamp
+}
+
+export type NewWardrobeItem = Omit<WardrobeItem, 'id' | 'wear_count' | 'last_worn' | 'created_at' | 'status'> & {
+  status?: ItemStatus;
+  wear_count?: number;
+};
+
+export type ItemUpdate = Partial<Omit<WardrobeItem, 'id' | 'created_at'>>;
+
+export interface WardrobeStats {
+  total: number;
+  clean: number;
+  in_laundry: number;
+  most_worn: WardrobeItem | null;
+  by_category: Record<Category, number>;
+}
+
+export type WeatherIcon = 'clear' | 'clouds' | 'rain' | 'drizzle' | 'storm' | 'snow' | 'mist';
+
+export interface Weather {
+  city: string;
+  country: string | null;
+  temp_c: number;
+  feels_like_c: number;
+  condition: string; // short, e.g. "Clear"
+  description: string; // longer, e.g. "clear sky"
+  humidity: number;
+  wind_kph: number;
+  is_rainy: boolean;
+  icon: WeatherIcon;
+  source: 'openweathermap' | 'open-meteo' | 'mock';
+}
+
+export type ScanMode = 'auto' | 'single' | 'outfit';
+
+export interface DetectedItem {
+  temp_id: string;
+  name: string;
+  category: Category;
+  type: string;
+  color: string;
+  color_hex: string;
+  formality: Formality;
+  season: Season;
+  occasion: Occasion;
+  warmth: number;
+  confidence: number; // 0..1
+  bbox: [number, number, number, number] | null; // normalized [x, y, w, h] in 0..1
+  image_url: string | null; // cropped thumbnail of this item (or the full photo)
+}
+
+export interface ScanResult {
+  mode: 'single' | 'outfit'; // resolved mode (auto is resolved to one of these)
+  items: DetectedItem[];
+  image_url: string | null; // the stored, resized source photo
+  source: 'gemini' | 'fallback';
+  notes: string;
+}
+
+export interface ColorHarmony {
+  scheme: string; // e.g. "Neutral Monochrome", "Complementary", "Analogous Earth Tones"
+  score: number; // 0..10
+  palette: { name: string; hex: string }[];
+  notes: string;
+}
+
+export interface RatingBreakdown {
+  label: string; // "Color Harmony" | "Occasion Fit" | "Weather Fit" | "Silhouette Balance"
+  score: number; // 0..10
+}
+
+export interface OutfitRating {
+  score: number; // 0..10, one decimal
+  harmony: ColorHarmony;
+  breakdown: RatingBreakdown[];
+  advice: string; // one sentence
+}
+
+export interface Outfit {
+  id: string;
+  title: string; // e.g. "Crisp Campus Minimal"
+  occasion: Occasion;
+  mood: Mood;
+  top: WardrobeItem | null;
+  outerwear: WardrobeItem | null;
+  bottom: WardrobeItem | null;
+  footwear: WardrobeItem | null;
+  accessories: WardrobeItem[];
+  rationale: string;
+  rating: OutfitRating;
+  weather: Weather | null;
+  source: 'gemini' | 'rules' | 'local';
+}
+
+export interface RecommendRequest {
+  occasion: Occasion;
+  mood: Mood;
+  adapt_weather: boolean;
+  city: string;
+  variant?: number; // bump to get a different suggestion (part of the cache key)
+}
+
+export interface ScoreRequest {
+  item_ids: string[];
+  occasion?: Occasion;
+  city?: string;
+}
+
+export type BodyShape = 'rectangle' | 'inverted-triangle' | 'pear' | 'hourglass';
+
+export interface BodyParams {
+  shape: BodyShape;
+  height_cm: number; // 150..195
+  waist_in: number; // 24..42
+  skin_tone: string; // hex
+}
+
+export type TryOnModelKind = 'avatar' | 'studio' | 'custom' | 'photo';
+
+export interface TryOnRequest {
+  item_ids: string[];
+  model_kind: TryOnModelKind;
+  model_id: string; // avatar/studio id, "custom", or "photo"
+  body: BodyParams;
+  photo?: File | Blob | null; // only when the user opted in to personal photo mode
+}
+
+export interface TryOnResult {
+  image_url: string | null; // rendered/composited preview; null => caller shows the local layered preview
+  method: 'gemini' | 'composite' | 'local';
+  message: string;
+}
+
+export interface TripRequest {
+  description: string; // e.g. "3-day college tech fest"
+  city: string;
+  days: number; // 1..10
+}
+
+export interface PackingOutfit {
+  day: number;
+  label: string; // e.g. "Day 1 · Opening Keynote"
+  item_ids: string[];
+  note: string;
+}
+
+export interface PackingPlan {
+  title: string;
+  summary: string;
+  items: WardrobeItem[]; // the capsule (5-8 pieces), clean items only
+  outfits: PackingOutfit[]; // >= 3 combinations built only from `items`
+  weather: Weather | null;
+  tips: string[];
+  source: 'gemini' | 'rules' | 'local';
+}
+
+export interface ShoppingPair {
+  item: WardrobeItem;
+  reason: string;
+}
+
+export interface ShoppingAnalysis {
+  detected: DetectedItem;
+  duplicate_alert: {
+    is_duplicate: boolean;
+    message: string; // e.g. "You already own 2 black crew-neck tees"
+    similar_items: WardrobeItem[];
+  };
+  compatibility: {
+    score: number; // 0..100
+    pairs: ShoppingPair[]; // exact bottoms / shoes / accessories from the closet that pair well
+    summary: string;
+  };
+  verdict: 'Buy' | 'Consider' | 'Skip';
+  verdict_reason: string;
+  image_url: string | null;
+  source: 'gemini' | 'rules' | 'local';
+}
+
+export interface EndpointHealth {
+  method: string;
+  path: string;
+  ok: boolean;
+  latency_ms: number | null;
+  description: string;
+}
+
+export interface McpToolInfo {
+  name: string;
+  signature: string; // e.g. "search_wardrobe(category, occasion, color, clean_only)"
+  description: string;
+}
+
+export interface SystemStatus {
+  online: boolean; // false => frontend is running on offline demo fallbacks
+  api_version: string;
+  gemini_configured: boolean;
+  weather_configured: boolean;
+  model: string;
+  endpoints: EndpointHealth[];
+  mcp: {
+    server: string; // "wardrobe_mcp_server.py"
+    status: 'active' | 'unavailable';
+    transport: string; // e.g. "stdio (mcp dev) · streamable-http at /mcp"
+    tools: McpToolInfo[];
+    resources: { uri: string; description: string }[];
+  };
+  db: { path: string; items: number };
+}
+
+export type ViewId = 'home' | 'upload' | 'wardrobe' | 'studio' | 'planner';
+
+export type ToastKind = 'success' | 'info' | 'error';
+
+export interface AppContextValue {
+  // navigation
+  view: ViewId;
+  setView: (v: ViewId) => void;
+
+  // wardrobe (optimistic updates; persisted to backend, or to localStorage when offline)
+  items: WardrobeItem[];
+  itemsLoading: boolean;
+  stats: WardrobeStats;
+  refreshItems: () => Promise<void>;
+  addItems: (items: NewWardrobeItem[]) => Promise<WardrobeItem[]>;
+  updateItem: (id: string, patch: ItemUpdate) => Promise<void>;
+  toggleStatus: (id: string) => Promise<void>;
+  logWear: (ids: string[]) => Promise<void>;
+  deleteItem: (id: string) => Promise<void>;
+
+  // weather
+  city: string;
+  setCity: (city: string) => void;
+  weather: Weather | null;
+  weatherLoading: boolean;
+  refreshWeather: () => Promise<void>;
+
+  // system
+  backendOnline: boolean;
+  status: SystemStatus | null;
+  refreshStatus: () => Promise<void>;
+
+  // cross-view handoff into the Try-On Studio
+  studioOutfit: Outfit | null;
+  setStudioOutfit: (o: Outfit | null) => void;
+  openInStudio: (o: Outfit) => void; // sets studioOutfit and navigates to 'studio'
+
+  // feedback
+  toast: (message: string, kind?: ToastKind) => void;
+}
