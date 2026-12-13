@@ -74,10 +74,11 @@ function Tile({ item, label, tilt, className, flex, compact }: TileProps) {
 
 interface Props {
   outfit: Outfit;
+  fitNote?: string;
 }
 
 /** Editorial flat-lay mood board with colour swatch strip and PNG export. */
-export default function FlatLayBoard({ outfit }: Props) {
+export default function FlatLayBoard({ outfit, fitNote }: Props) {
   const { toast } = useApp();
   const boardRef = useRef<HTMLDivElement>(null);
   const [exporting, setExporting] = useState(false);
@@ -227,11 +228,18 @@ export default function FlatLayBoard({ outfit }: Props) {
           </motion.ul>
         </div>
 
-        <footer className="mt-5 flex items-center justify-between gap-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">
-          <span className="truncate">
-            {outfit.occasion} · {outfit.mood} · {date}
-          </span>
-          <span className="shrink-0 font-serif text-sm font-normal normal-case italic tracking-normal text-ink">Wardrobe AI</span>
+        <footer className="mt-5 space-y-2">
+          {fitNote && (
+            <p className="rounded-lg border border-gray-200/70 bg-ivory/70 px-3 py-1.5 text-[11px] leading-snug text-ink-soft">
+              {fitNote}
+            </p>
+          )}
+          <div className="flex items-center justify-between gap-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">
+            <span className="truncate">
+              {outfit.occasion} · {outfit.mood} · {date}
+            </span>
+            <span className="shrink-0 font-serif text-sm font-normal normal-case italic tracking-normal text-ink">Wardrobe AI</span>
+          </div>
         </footer>
       </div>
     </div>

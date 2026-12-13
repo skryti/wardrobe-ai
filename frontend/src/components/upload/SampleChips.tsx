@@ -14,6 +14,7 @@ interface SampleChipsProps {
 export default function SampleChips({ samples, onPick, disabled }: SampleChipsProps) {
   const { toast } = useApp();
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [broken, setBroken] = useState<Record<string, boolean>>({});
 
   const pick = async (sample: Sample) => {
     if (disabled || loadingId) return;
@@ -48,12 +49,19 @@ export default function SampleChips({ samples, onPick, disabled }: SampleChipsPr
               loadingId === s.id && 'animate-pulse-soft border-accent-200',
             )}
           >
-            <img
-              src={sampleUrl(s.id, 96)}
-              alt=""
-              loading="lazy"
-              className="h-7 w-7 rounded-full bg-ivory object-cover"
-            />
+            {broken[s.id] ? (
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-ivory text-[10px] font-semibold text-muted">
+                {s.label.slice(0, 1)}
+              </span>
+            ) : (
+              <img
+                src={sampleUrl(s.id, 96)}
+                alt=""
+                loading="lazy"
+                onError={() => setBroken((prev) => ({ ...prev, [s.id]: true }))}
+                className="h-7 w-7 rounded-full bg-ivory object-cover"
+              />
+            )}
             {loadingId === s.id ? 'Loading…' : s.label}
           </motion.button>
         ))}

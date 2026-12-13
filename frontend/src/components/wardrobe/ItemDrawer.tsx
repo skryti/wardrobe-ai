@@ -4,8 +4,8 @@ import { Check, History, Plus, Shirt, Trash2, X } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { backdropVariants, drawerVariants } from '../../lib/motion';
 import { formatRelative } from '../../lib/utils';
-import { CATEGORIES, FORMALITIES, ITEM_TYPES, OCCASIONS, SEASONS } from '../../types';
-import type { Category, Formality, ItemUpdate, Occasion, Season, WardrobeItem } from '../../types';
+import { CATEGORIES, FIT_LABELS, FITS, FORMALITIES, GENDERS, ITEM_TYPES, OCCASIONS, SEASONS } from '../../types';
+import type { Category, Fit, Formality, Gender, ItemUpdate, Occasion, Season, WardrobeItem } from '../../types';
 import ItemImage from '../common/ItemImage';
 import StatusSwitch from './StatusSwitch';
 
@@ -19,6 +19,8 @@ interface Draft {
   occasion: Occasion;
   formality: Formality;
   warmth: number;
+  fit: Fit;
+  gender: Gender;
 }
 
 const toDraft = (i: WardrobeItem): Draft => ({
@@ -31,6 +33,8 @@ const toDraft = (i: WardrobeItem): Draft => ({
   occasion: i.occasion,
   formality: i.formality,
   warmth: i.warmth,
+  fit: i.fit ?? 'regular',
+  gender: i.gender ?? 'unisex',
 });
 
 export default function ItemDrawer({ item, onClose }: { item: WardrobeItem | null; onClose: () => void }) {
@@ -240,6 +244,24 @@ export default function ItemDrawer({ item, onClose }: { item: WardrobeItem | nul
                       <option key={o}>{o}</option>
                     ))}
                   </select>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="d-fit" className="label">Fit</label>
+                    <select id="d-fit" className="select" value={draft.fit} onChange={(e) => set('fit', e.target.value as Fit)}>
+                      {FITS.map((f) => (
+                        <option key={f} value={f}>{FIT_LABELS[f]}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="d-gender" className="label">Collection</label>
+                    <select id="d-gender" className="select" value={draft.gender} onChange={(e) => set('gender', e.target.value as Gender)}>
+                      {GENDERS.map((g) => (
+                        <option key={g} value={g}>{g === 'women' ? "Women's" : g === 'men' ? "Men's" : 'Unisex'}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
                 <div>
                   <label htmlFor="d-warm" className="label">

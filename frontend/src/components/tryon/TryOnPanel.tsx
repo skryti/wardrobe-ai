@@ -1,108 +1,58 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
-import { Palette, Sparkles, UserRound, Users } from 'lucide-react';
-import type { BodyParams, Outfit, TryOnResult, WardrobeItem } from '../../types';
+import { Sparkles } from 'lucide-react';
+import type { Fit, StyleGender, TryOnResult, WardrobeItem } from '../../types';
 import { api } from '../../services/api';
 import { useApp } from '../../store/AppContext';
-import { metricsFor, DEFAULT_BODY, figureLabel } from '../../lib/body';
-import { staggerContainer, staggerItem } from '../../lib/motion';
-import { cn, needsBorder } from '../../lib/utils';
-import ItemImage from '../common/ItemImage';
-import Segmented from '../studio/Segmented';
-import BodyBuilder from './BodyBuilder';
-import type { FigureLook } from './avatars';
-import { AVATARS, STUDIO_MODELS } from './avatars';
-import type { LayerOutfit } from './GarmentLayers';
+import { REAL_MODELS } from './models';
 import ModelPicker from './ModelPicker';
-import PhotoModeDrawer from './PhotoModeDrawer';
-import type { PersonalPhoto } from './PhotoModeDrawer';
+import type { UploadedModelPhoto } from './ModelPicker';
 import TryOnStage from './TryOnStage';
 import type { StageView } from './TryOnStage';
-import { useAnimatedMetrics } from './useAnimatedMetrics';
-
-type Source = 'avatar' | 'studio' | 'custom';
 
 interface Props {
-  outfit: Outfit;
+  items: WardrobeItem[];
+  gender: StyleGender;
+  fit: Fit;
 }
 
-function outfitItems(o: Outfit): WardrobeItem[] {
-  return [o.top, o.outerwear, o.bottom, o.footwear, ...o.accessories].filter((x): x is WardrobeItem => Boolean(x));
-}
-
-function Legend({ items, compact }: { items: WardrobeItem[]; compact?: boolean }) {
-  return (
-    <div>
-      <p className="eyebrow mb-2.5">Applied pieces</p>
-      <motion.ul variants={staggerContainer} initial="hidden" animate="show" key={items.map((i) => i.id).join()} className={cn('gap-2', compact ? 'grid grid-cols-2 sm:grid-cols-3' : 'grid grid-cols-2 xl:grid-cols-1')}>
-        {items.map((it) => (
-          <motion.li key={it.id} variants={staggerItem} className="flex items-center gap-2.5 rounded-xl border border-line bg-surface p-1.5 pr-2.5">
-            <ItemImage src={it.image_url} alt={it.name} category={it.category} type={it.type} colorHex={it.color_hex} contain className="h-11 w-9 shrink-0 rounded-lg" />
-            <span className="min-w-0 leading-tight">
-              <span className="block truncate text-[11px] font-semibold text-ink">{it.name}</span>
-              <span className="mt-0.5 flex items-center gap-1 text-[10px] text-muted">
-                <span className={cn('h-2 w-2 rounded-full', needsBorder(it.color_hex) && 'ring-1 ring-gray-300')} style={{ backgroundColor: it.color_hex }} />
-                {it.type}
-              </span>
-            </span>
-          </motion.li>
-        ))}
-      </motion.ul>
-    </div>
-  );
-}
-
-const STUDIO_BACKDROP = 'linear-gradient(180deg,#F8F7F4 0%,#EFEDE8 70%,#E6E3DC 100%)';
-const CUSTOM_BACKDROP = 'linear-gradient(180deg,#F7F7F9 0%,#ECEDF2 100%)';
-
-export default function TryOnPanel({ outfit }: Props) {
+export default function TryOnPanel({ items, gender, fit }: Props) {
   const { toast } = useApp();
-  const [source, setSource] = useState<Source>('avatar');
-  const [avatarId, setAvatarId] = useState(AVATARS[0].id);
-  const [studioId, setStudioId] = useState(STUDIO_MODELS[0].id);
-  const [custom, setCustom] = useState<BodyParams>(DEFAULT_BODY);
-  const [photoMode, setPhotoMode] = useState(false);
-  const [photo, setPhoto] = useState<PersonalPhoto | null>(null);
+  const [selectedId, setSelectedId] = useState(() => REAL_MODELS.find((m) => m.gender === gender)?.id ?? REAL_MODELS[0].id);
+  const [userPhoto, setUserPhoto] = useState<UploadedModelPhoto | null>(null);
   const [rendering, setRendering] = useState(false);
   const [rendered, setRendered] = useState<TryOnResult | null>(null);
-  const [view, setView] = useState<StageView>('live');
+  const [view, setView] = useState<StageView>('lookbook');
   const seq = useRef(0);
   const photoUrlRef = useRef<string | null>(null);
 
-  const avatar = AVATARS.find((a) => a.id === avatarId) ?? AVATARS[0];
-  const studio = STUDIO_MODELS.find((s) => s.id === studioId) ?? STUDIO_MODELS[0];
+  // Sync preset selection when the header Women's/Men's toggle changes (unless user uploaded their own photo).
+  useEffect(() => {
+    setSelectedId((prev) => {
+      if (prev === 'custom-photo' && userPhoto) return prev;
+      const match = REAL_MODELS.find((m) => m.id === prev && m.gender === gender);
+      return match ? prev : REAL_MODELS.find((m) => m.gender === gender)?.id ?? REAL_MODELS[0].id;
+    });
+  }, [gender, userPhoto]);
 
-  const active = useMemo(() => {
-    if (source === 'avatar') return { look: avatar.look as FigureLook, body: avatar.body, backdrop: `linear-gradient(180deg, ${avatar.backdrop[0]}, ${avatar.backdrop[1]})`, kind: 'avatar' as const, id: avatar.id };
-    if (source === 'studio') return { look: studio.look as FigureLook, body: studio.body, backdrop: STUDIO_BACKDROP, kind: 'studio' as const, id: studio.id };
-    const look: FigureLook = { kind: 'person', skin: custom.skin_tone, hair: { style: 'short-textured', color: '#2E2622' } };
-    return { look, body: custom, backdrop: CUSTOM_BACKDROP, kind: 'custom' as const, id: 'custom' };
-  }, [source, avatar, studio, custom]);
-
-  const target = useMemo(
-    () => metricsFor(active.body),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [active.body.shape, active.body.height_cm, active.body.waist_in],
+  const activeModel = useMemo(
+    () => REAL_MODELS.find((m) => m.id === selectedId && m.gender === gender) ?? REAL_MODELS.find((m) => m.gender === gender) ?? REAL_MODELS[0],
+    [selectedId, gender],
   );
-  const m = useAnimatedMetrics(target);
 
-  const layers = useMemo<LayerOutfit>(
-    () => ({ top: outfit.top, outerwear: outfit.outerwear, bottom: outfit.bottom, footwear: outfit.footwear, accessories: outfit.accessories }),
-    [outfit],
-  );
-  const items = useMemo(() => outfitItems(outfit), [outfit]);
   const itemIds = items.map((i) => i.id);
+  const usingCustom = Boolean(userPhoto && selectedId === 'custom-photo');
+  const stageModelUrl = usingCustom && userPhoto ? userPhoto.url : activeModel.photoUrl;
+  const stageModelLabel = usingCustom ? 'Your Photo' : `${activeModel.name} · ${activeModel.bodyLabel}`;
 
-  // any change to what is being previewed invalidates a previously rendered image
-  const signature = `${itemIds.join(',')}|${active.id}|${JSON.stringify(active.body)}|${photo?.url ?? ''}|${photoMode}`;
+  // Clear previously rendered look whenever outfit items, model, fit, or uploaded photo changes.
+  const signature = `${itemIds.join(',')}|${selectedId}|${fit}|${userPhoto?.url ?? ''}`;
   useEffect(() => {
     seq.current += 1;
     setRendered(null);
-    setView('live');
+    setView('lookbook');
     setRendering(false);
   }, [signature]);
 
-  // revoke object URLs on unmount
   useEffect(
     () => () => {
       if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current);
@@ -114,124 +64,92 @@ export default function TryOnPanel({ outfit }: Props) {
     if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current);
     const url = URL.createObjectURL(file);
     photoUrlRef.current = url;
-    setPhoto({ file, url });
+    setUserPhoto({ file, url });
+    setSelectedId('custom-photo');
   };
 
   const clearPhoto = () => {
     if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current);
     photoUrlRef.current = null;
-    setPhoto(null);
+    setUserPhoto(null);
+    setSelectedId(REAL_MODELS.find((m) => m.gender === gender)?.id ?? REAL_MODELS[0].id);
     setRendered(null);
     toast('Photo cleared', 'success');
   };
 
-  const togglePhotoMode = (v: boolean) => {
-    setPhotoMode(v);
-    if (!v && photo) clearPhoto();
-  };
-
-  const render = async () => {
+  const createLook = async () => {
+    if (itemIds.length === 0) {
+      toast('Select at least one garment from your wardrobe first.', 'info');
+      return;
+    }
     const mine = ++seq.current;
     setRendering(true);
-    const usePhoto = photoMode && photo;
     try {
       const res = await api.tryOn({
         item_ids: itemIds,
-        model_kind: usePhoto ? 'photo' : active.kind,
-        model_id: usePhoto ? 'photo' : active.id,
-        body: active.body,
-        photo: usePhoto ? photo.file : null,
+        fit,
+        body_shape: activeModel.bodyShape,
+        body_label: usingCustom ? 'Exact proportions from uploaded photo' : activeModel.bodyLabel,
+        model_photo_url: usingCustom ? undefined : activeModel.photoUrl,
+        photo: usingCustom && userPhoto ? userPhoto.file : null,
       });
       if (mine !== seq.current) return;
-      if (res.image_url && res.method !== 'local') {
+      if (res.image_url) {
         setRendered(res);
         setView('rendered');
-        toast(res.method === 'gemini' ? 'AI-rendered look preview ready' : 'Composite look preview ready', 'success');
+        toast('Your studio look is ready', 'success');
       } else {
-        setRendered(null);
-        toast(res.message || 'Showing the instant local layered preview.', 'info');
+        setRendered(res);
+        setView('lookbook');
+        toast(res.message || 'Try-on unavailable — showing selected model and pieces.', 'info');
       }
     } catch (e) {
       if (mine !== seq.current) return;
-      toast(e instanceof Error ? `${e.message} — showing the local layered preview.` : 'Render unavailable — showing the local layered preview.', 'error');
+      toast(e instanceof Error ? e.message : 'Could not generate look right now.', 'error');
     } finally {
       if (mine === seq.current) setRendering(false);
     }
   };
 
-  const heightLabel = figureLabel(active.body);
-  const hasPhoto = photoMode && photo;
-
-  const stage = (
-    <TryOnStage
-      m={m}
-      look={active.look}
-      outfit={layers}
-      backdrop={active.backdrop}
-      heightLabel={heightLabel}
-      rendering={rendering}
-      rendered={rendered}
-      view={view}
-      onView={setView}
-    />
-  );
-
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Segmented
-          layoutId="tryon-source-pill"
-          ariaLabel="Model source"
-          value={source}
-          onChange={setSource}
-          options={[
-            { value: 'avatar', label: 'Avatars', icon: <UserRound size={14} strokeWidth={1.75} /> },
-            { value: 'studio', label: 'Studio Models', icon: <Users size={14} strokeWidth={1.75} /> },
-            { value: 'custom', label: 'Body Builder', icon: <Palette size={14} strokeWidth={1.75} /> },
-          ]}
-        />
-        <span className="text-xs text-muted">
-          {source === 'avatar' ? `${avatar.name} · ${avatar.descriptor}` : source === 'studio' ? `${studio.name} · ${studio.descriptor}` : 'Drag the sliders — the figure morphs live'}
-        </span>
+    <section className="card space-y-5 p-5 sm:p-6" aria-label="Choose model and see final look">
+      <div>
+        <p className="eyebrow">Step 2 · Choose Model &amp; See Final Look</p>
+        <h2 className="heading-serif mt-1 text-3xl">Virtual try-on</h2>
       </div>
 
-      {source === 'avatar' && <ModelPicker kind="avatar" value={avatarId} onChange={setAvatarId} />}
-      {source === 'studio' && <ModelPicker kind="studio" value={studioId} onChange={setStudioId} />}
-      {source === 'custom' && <BodyBuilder body={custom} onChange={setCustom} />}
+      <ModelPicker
+        gender={gender}
+        selectedId={selectedId}
+        userPhoto={userPhoto}
+        onSelectModel={setSelectedId}
+        onPickPhoto={pickPhoto}
+        onClearPhoto={clearPhoto}
+      />
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_172px]">
-        <div className={cn(hasPhoto && 'grid grid-cols-2 gap-3')}>
-          {hasPhoto && photo && (
-            <div className="relative aspect-[3/4] w-full overflow-hidden rounded-2xl border border-line bg-ivory shadow-soft">
-              <img src={photo.url} alt="Your reference photo" className="h-full w-full object-cover" />
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 via-black/25 to-transparent p-3 pt-10">
-                <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/80">Styled with</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {items.map((it) => (
-                    <span key={it.id} className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-ink backdrop-blur">
-                      <span className={cn('h-2 w-2 rounded-full', needsBorder(it.color_hex) && 'ring-1 ring-gray-300')} style={{ backgroundColor: it.color_hex }} />
-                      {it.type}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <span className="absolute left-2.5 top-2.5 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-muted backdrop-blur">On-device</span>
-            </div>
-          )}
-          {stage}
-        </div>
-        <Legend items={items} compact={false} />
-      </div>
+      <TryOnStage
+        modelPhotoUrl={stageModelUrl}
+        modelLabel={stageModelLabel}
+        items={items}
+        activeFit={fit}
+        rendering={rendering}
+        rendered={rendered}
+        view={view}
+        onView={setView}
+      />
 
-      <PhotoModeDrawer enabled={photoMode} onToggle={togglePhotoMode} photo={photo} onPick={pickPhoto} onClear={clearPhoto} />
-
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" onClick={render} disabled={rendering || items.length === 0} className="btn-primary">
-          <Sparkles size={16} strokeWidth={1.75} />
-          {rendering ? 'Rendering…' : 'Render Look Preview'}
-        </button>
-        <p className="text-xs text-muted">The layered preview is instant and always on; rendering adds an AI or composite image when available.</p>
-      </div>
-    </div>
+      <button
+        type="button"
+        onClick={() => void createLook()}
+        disabled={rendering || items.length === 0}
+        className="btn-primary relative w-full overflow-hidden py-3.5 text-sm font-semibold"
+      >
+        {rendering && (
+          <span className="absolute inset-0 animate-shimmer bg-[linear-gradient(90deg,transparent,rgba(255,255,255,0.28),transparent)] bg-[length:240px_100%]" />
+        )}
+        <Sparkles size={17} strokeWidth={1.75} className="relative" />
+        <span className="relative">{rendering ? 'Creating Look…' : 'Create Look'}</span>
+      </button>
+    </section>
   );
 }

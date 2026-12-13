@@ -71,8 +71,8 @@ export default function ControlsPanel(p: Props) {
           value={p.mode}
           onChange={p.onMode}
           options={[
-            { value: 'ai', label: 'AI Generate', icon: <Sparkles size={14} strokeWidth={1.75} /> },
-            { value: 'diy', label: 'DIY Mix & Match', icon: <Shirt size={14} strokeWidth={1.75} /> },
+            { value: 'ai', label: 'AI Generator', icon: <Sparkles size={14} strokeWidth={1.75} /> },
+            { value: 'diy', label: 'Build & Try', icon: <Shirt size={14} strokeWidth={1.75} /> },
           ]}
         />
       </div>

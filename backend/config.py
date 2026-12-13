@@ -17,8 +17,8 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 SEED_PATH = BASE_DIR / "data" / "seed_wardrobe.json"
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip() or "gemini-2.5-flash-image"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 
 OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "").strip()
 DEFAULT_CITY = os.getenv("DEFAULT_CITY", "Gwalior").strip() or "Gwalior"

@@ -2,9 +2,11 @@
 // TypeScript port (in spirit) of backend/services/stylist.py + similarity.py so every
 // feature keeps working when the API is unreachable.
 import type {
+  BodyShape,
   Category,
   ColorHarmony,
   DetectedItem,
+  Fit,
   Formality,
   Mood,
   Occasion,
@@ -19,6 +21,7 @@ import type {
   Season,
   ShoppingAnalysis,
   ShoppingPair,
+  StyleGender,
   TripRequest,
   Weather,
   WeatherIcon,
@@ -156,6 +159,17 @@ function isClean(i: WardrobeItem): boolean {
   return i.status === 'Clean';
 }
 
+function isFestive(i: WardrobeItem): boolean {
+  const txt = `${i.type} ${i.name}`.toLowerCase();
+  return i.formality === 'Festive' || /(kurta|kurti|palazzo|dupatta|jutti|banarasi|chanderi|ethnic|traditional)/.test(txt);
+}
+
+function filterGender(items: WardrobeItem[], gender?: StyleGender): WardrobeItem[] {
+  if (!gender) return items;
+  const matched = items.filter((i) => i.gender === gender || i.gender === 'unisex');
+  return matched.length ? matched : items;
+}
+
 interface Ctx {
   occasion: Occasion;
   mood: Mood;
@@ -181,6 +195,12 @@ function itemScore(item: WardrobeItem, ctx: Ctx, chosen: WardrobeItem[]): number
   let s = 0;
   s += formalityFit(item.formality, occasion) * 3;
   if (item.occasion === occasion) s += 2;
+  if (occasion === 'Ethnic / Festive') {
+    if (isFestive(item)) s += 7.5;
+    else if (item.category !== 'Accessories') s -= 4.0;
+  } else if (isFestive(item)) {
+    s -= 4.2;
+  }
   const { s: sat, l } = hexToHsl(item.color_hex);
   const neutral = isNeutralHex(item.color_hex);
   const t = item.type;
@@ -218,8 +238,11 @@ function itemScore(item: WardrobeItem, ctx: Ctx, chosen: WardrobeItem[]): number
     if (temp <= 16 && item.warmth >= 2 && item.category !== 'Accessories') s += 1.5;
     if (temp <= 16 && item.category === 'Tops' && item.warmth <= 1 && !isOuterwear(item)) s -= 0.4;
     if (weather.is_rainy) {
-      if (item.category === 'Footwear') s += t === 'Boots' ? 2.2 : l > 0.75 ? -1.5 : 0;
-      if (item.category === 'Bottoms') s += darkness(item.color_hex) > 0.6 ? 1 : -0.5;
+      if (item.category === 'Footwear') {
+        if (item.name.toLowerCase().includes('suede')) s -= 2.8;
+        s += t === 'Boots' ? 2.2 : l > 0.75 ? -1.5 : 0;
+      }
+      if (item.category === 'Bottoms') s += darkness(item.color_hex) > 0.6 ? 1 : -0.8;
     }
   }
 
@@ -247,7 +270,7 @@ function best(cands: WardrobeItem[], ctx: Ctx, chosen: WardrobeItem[]): Wardrobe
   return top;
 }
 
-const HEAVY_OUTER = ['Jacket', 'Blazer', 'Overshirt'];
+const HEAVY_OUTER = ['Coat', 'Jacket', 'Blazer', 'Overshirt'];
 const LAYER_TOPS = ['Hoodie', 'Sweatshirt', 'Sweater'];
 
 function pickOutfitItems(items: WardrobeItem[], ctx: Ctx) {
@@ -265,10 +288,20 @@ function pickOutfitItems(items: WardrobeItem[], ctx: Ctx) {
   if (warm) topPool = topPool.filter((i) => i.warmth < 3);
   if (topPool.length === 0) topPool = tops.filter((i) => !warm || i.warmth < 3);
   if (topPool.length === 0) topPool = tops;
+  let bottomPool = bottoms;
+  let shoePool = shoes;
+  if (ctx.occasion === 'Ethnic / Festive') {
+    const fTops = topPool.filter(isFestive);
+    if (fTops.length) topPool = fTops;
+    const fBottoms = bottomPool.filter(isFestive);
+    if (fBottoms.length) bottomPool = fBottoms;
+    const fShoes = shoePool.filter(isFestive);
+    if (fShoes.length) shoePool = fShoes;
+  }
   const top = best(topPool, ctx, []);
-  const bottom = best(bottoms, ctx, top ? [top] : []);
+  const bottom = best(bottomPool, ctx, top ? [top] : []);
   const base = [top, bottom].filter((x): x is WardrobeItem => !!x);
-  const footwear = best(shoes, ctx, base);
+  const footwear = best(shoePool, ctx, base);
 
   const wantOuter =
     cold ||
@@ -351,13 +384,14 @@ function weatherPhrase(w: Weather | null): string {
 }
 
 export function recommendOutfit(items: WardrobeItem[], req: RecommendRequest, weather: Weather | null): Outfit {
+  const scoped = filterGender(items, req.gender);
   const w = req.adapt_weather ? weather : null;
   const ctx: Ctx = { occasion: req.occasion, mood: req.mood, weather: w, variant: req.variant ?? 0 };
-  const pick = pickOutfitItems(items, ctx);
+  const pick = pickOutfitItems(scoped, ctx);
   const selected = [pick.top, pick.outerwear, pick.bottom, pick.footwear, ...pick.accessories].filter(
     (x): x is WardrobeItem => !!x,
   );
-  const rating = scoreOutfit(selected, req.occasion, w, items);
+  const rating = scoreOutfit(selected, req.occasion, w, scoped);
 
   const seed = hash(`${req.occasion}|${req.mood}|${ctx.variant}|${selected.map((s) => s.id).join(',')}`);
   const adj = MOOD_ADJ[req.mood][seed % MOOD_ADJ[req.mood].length];
@@ -442,7 +476,35 @@ function idealWarmth(temp: number): number {
   return 5;
 }
 
-function suggestAddition(selected: WardrobeItem[], occasion: Occasion | null, weather: Weather | null, all: WardrobeItem[]): string {
+function bodyProportionNote(bodyShape?: BodyShape, heightCm?: number, waistIn?: number, fit?: Fit): string {
+  if (!bodyShape && !fit && !heightCm && !waistIn) return '';
+  const bits: string[] = [];
+  if (bodyShape === 'petite' || (heightCm != null && heightCm < 162)) {
+    bits.push('cropped or tucked tops elongate the leg line');
+  } else if (bodyShape === 'hourglass') {
+    bits.push('gentle waist definition balances shoulder and hip volume');
+  } else if (bodyShape === 'athletic') {
+    bits.push('structured shoulders with relaxed tapered trousers create clean movement');
+  } else if (bodyShape === 'broad') {
+    bits.push('vertical open coat or jacket lines lengthen the torso cleanly');
+  } else if (bodyShape === 'slim') {
+    bits.push('layered textures add depth without overwhelming the frame');
+  }
+  if (fit === 'oversized' || fit === 'extra-oversized') {
+    bits.push(`pair the ${fit.replace('-', ' ')} drape with cleaner lines below to keep proportions sharp`);
+  } else if (fit === 'fitted') {
+    bits.push('a tailored fit keeps seams aligned to the shoulders and waist');
+  }
+  return bits.length ? `Proportion tip: ${bits.join('; ')}.` : '';
+}
+
+function suggestAddition(
+  selected: WardrobeItem[],
+  occasion: Occasion | null,
+  weather: Weather | null,
+  all: WardrobeItem[],
+  body?: { bodyShape?: BodyShape; heightCm?: number; waistIn?: number; fit?: Fit },
+): string {
   const ids = new Set(selected.map((s) => s.id));
   const free = all.filter((i) => isClean(i) && !ids.has(i.id));
   const has = (type: string) => selected.some((s) => s.type === type);
@@ -476,10 +538,16 @@ function suggestAddition(selected: WardrobeItem[], occasion: Occasion | null, we
     if (a) parts.push(a);
   }
   const names = parts.slice(0, 2).map((p) => p.name);
-  if (names.length === 2) return `Add your ${names[0]} and ${names[1]} to sharpen the silhouette.`;
-  if (names.length === 1) return `Add your ${names[0]} to finish the look with a deliberate detail.`;
-  if (selected.length < 3) return 'Add a top, bottom and shoes so the outfit reads as one complete look.';
-  return 'This combination is balanced as it stands — keep accessories minimal and let the pieces speak.';
+  const prop = bodyProportionNote(body?.bodyShape, body?.heightCm, body?.waistIn, body?.fit);
+  const baseMsg =
+    names.length === 2
+      ? `Add your ${names[0]} and ${names[1]} to sharpen the silhouette.`
+      : names.length === 1
+        ? `Add your ${names[0]} to finish the look with a deliberate detail.`
+        : selected.length < 3
+          ? 'Add a top, bottom and shoes so the outfit reads as one complete look.'
+          : 'This combination is balanced as it stands — keep accessories minimal and let the pieces speak.';
+  return prop ? `${baseMsg} ${prop}` : baseMsg;
 }
 
 export function scoreOutfit(
@@ -487,6 +555,7 @@ export function scoreOutfit(
   occasion: Occasion | null | undefined,
   weather: Weather | null,
   allItems: WardrobeItem[],
+  body?: { bodyShape?: BodyShape; heightCm?: number; waistIn?: number; fit?: Fit },
 ): OutfitRating {
   const harmony = harmonyOf(selected);
 
@@ -535,7 +604,7 @@ export function scoreOutfit(
     score: round1(clamp(overall, 0, 9.8)),
     harmony,
     breakdown,
-    advice: suggestAddition(selected, occasion ?? null, weather, allItems),
+    advice: suggestAddition(selected, occasion ?? null, weather, allItems, body),
   };
 }
 
@@ -892,19 +961,25 @@ const KEYWORDS: KeywordRule[] = [
   { re: /(sweatshirt|crewneck)/, category: 'Tops', type: 'Sweatshirt', formality: 'Casual', warmth: 3, season: 'Winter', occasion: 'College / Everyday' },
   { re: /(sweater|jumper|knit)/, category: 'Tops', type: 'Sweater', formality: 'Smart Casual', warmth: 3, season: 'Winter', occasion: 'Smart Casual' },
   { re: /(blazer|suit)/, category: 'Tops', type: 'Blazer', formality: 'Formal', warmth: 2, season: 'All-Season', occasion: 'Formal / Presentation' },
-  { re: /(jacket|bomber|coat|denim-jacket)/, category: 'Tops', type: 'Jacket', formality: 'Smart Casual', warmth: 3, season: 'Winter', occasion: 'Party / Night Out' },
+  { re: /(coat|trench|overcoat)/, category: 'Tops', type: 'Coat', formality: 'Formal', warmth: 4, season: 'Winter', occasion: 'Formal / Presentation' },
+  { re: /(jacket|bomber|denim-jacket)/, category: 'Tops', type: 'Jacket', formality: 'Smart Casual', warmth: 3, season: 'Winter', occasion: 'Party / Night Out' },
   { re: /(overshirt|flannel)/, category: 'Tops', type: 'Overshirt', formality: 'Casual', warmth: 3, season: 'Winter', occasion: 'College / Everyday' },
+  { re: /(kurti)/, category: 'Tops', type: 'Kurti', formality: 'Festive', warmth: 1, season: 'All-Season', occasion: 'Ethnic / Festive' },
   { re: /(kurta)/, category: 'Tops', type: 'Kurta', formality: 'Festive', warmth: 1, season: 'All-Season', occasion: 'Ethnic / Festive' },
+  { re: /(blouse|wrap)/, category: 'Tops', type: 'Blouse', formality: 'Smart Casual', warmth: 1, season: 'Spring/Autumn', occasion: 'Smart Casual' },
+  { re: /(cami)/, category: 'Tops', type: 'Cami', formality: 'Smart Casual', warmth: 0, season: 'Summer', occasion: 'Party / Night Out' },
   { re: /(polo)/, category: 'Tops', type: 'Polo', formality: 'Smart Casual', warmth: 1, season: 'Summer', occasion: 'Smart Casual' },
   { re: /(shirt|oxford|button)/, category: 'Tops', type: 'Shirt', formality: 'Smart Casual', warmth: 1, season: 'All-Season', occasion: 'Smart Casual' },
   { re: /(tee|t-shirt|tshirt|graphic)/, category: 'Tops', type: 'T-Shirt', formality: 'Casual', warmth: 1, season: 'Summer', occasion: 'College / Everyday' },
   { re: /(jogger|sweatpant|track)/, category: 'Bottoms', type: 'Joggers', formality: 'Athleisure', warmth: 2, season: 'All-Season', occasion: 'College / Everyday' },
+  { re: /(palazzo)/, category: 'Bottoms', type: 'Palazzo', formality: 'Festive', warmth: 1, season: 'All-Season', occasion: 'Ethnic / Festive' },
   { re: /(jean|denim)/, category: 'Bottoms', type: 'Jeans', formality: 'Casual', warmth: 2, season: 'All-Season', occasion: 'College / Everyday' },
   { re: /(chino)/, category: 'Bottoms', type: 'Chinos', formality: 'Smart Casual', warmth: 2, season: 'All-Season', occasion: 'Smart Casual' },
   { re: /(cargo)/, category: 'Bottoms', type: 'Cargo Pants', formality: 'Casual', warmth: 2, season: 'All-Season', occasion: 'College / Everyday' },
   { re: /(short)/, category: 'Bottoms', type: 'Shorts', formality: 'Casual', warmth: 1, season: 'Summer', occasion: 'College / Everyday' },
   { re: /(skirt)/, category: 'Bottoms', type: 'Skirt', formality: 'Smart Casual', warmth: 1, season: 'Summer', occasion: 'Smart Casual' },
   { re: /(trouser|pant|slacks)/, category: 'Bottoms', type: 'Trousers', formality: 'Formal', warmth: 2, season: 'All-Season', occasion: 'Formal / Presentation' },
+  { re: /(jutti)/, category: 'Footwear', type: 'Juttis', formality: 'Festive', warmth: 1, season: 'All-Season', occasion: 'Ethnic / Festive' },
   { re: /(sneaker|trainer|running|shoe-white)/, category: 'Footwear', type: 'Sneakers', formality: 'Casual', warmth: 1, season: 'All-Season', occasion: 'College / Everyday' },
   { re: /(boot)/, category: 'Footwear', type: 'Boots', formality: 'Smart Casual', warmth: 3, season: 'Winter', occasion: 'Smart Casual' },
   { re: /(loafer|oxford-shoe|formal-shoe|derby)/, category: 'Footwear', type: 'Loafers', formality: 'Formal', warmth: 1, season: 'All-Season', occasion: 'Formal / Presentation' },
@@ -912,9 +987,15 @@ const KEYWORDS: KeywordRule[] = [
   { re: /(heel)/, category: 'Footwear', type: 'Heels', formality: 'Formal', warmth: 1, season: 'All-Season', occasion: 'Party / Night Out' },
   { re: /(shoe)/, category: 'Footwear', type: 'Sneakers', formality: 'Casual', warmth: 1, season: 'All-Season', occasion: 'College / Everyday' },
   { re: /(sunglass|shades)/, category: 'Accessories', type: 'Sunglasses', formality: 'Casual', warmth: 0, season: 'Summer', occasion: 'College / Everyday' },
+  { re: /(necktie|\btie\b)/, category: 'Accessories', type: 'Tie', formality: 'Formal', warmth: 0, season: 'All-Season', occasion: 'Formal / Presentation' },
   { re: /(watch)/, category: 'Accessories', type: 'Watch', formality: 'Smart Casual', warmth: 0, season: 'All-Season', occasion: 'Smart Casual' },
+  { re: /(necklace|chain)/, category: 'Accessories', type: 'Necklace', formality: 'Smart Casual', warmth: 0, season: 'All-Season', occasion: 'Party / Night Out' },
+  { re: /(earring)/, category: 'Accessories', type: 'Earrings', formality: 'Festive', warmth: 0, season: 'All-Season', occasion: 'Ethnic / Festive' },
+  { re: /(dupatta)/, category: 'Accessories', type: 'Dupatta', formality: 'Festive', warmth: 1, season: 'All-Season', occasion: 'Ethnic / Festive' },
   { re: /(belt)/, category: 'Accessories', type: 'Belt', formality: 'Smart Casual', warmth: 0, season: 'All-Season', occasion: 'Smart Casual' },
-  { re: /(bag|backpack|tote)/, category: 'Accessories', type: 'Bag', formality: 'Casual', warmth: 0, season: 'All-Season', occasion: 'College / Everyday' },
+  { re: /(tote)/, category: 'Accessories', type: 'Tote Bag', formality: 'Smart Casual', warmth: 0, season: 'All-Season', occasion: 'Formal / Presentation' },
+  { re: /(crossbody)/, category: 'Accessories', type: 'Crossbody Bag', formality: 'Casual', warmth: 0, season: 'All-Season', occasion: 'College / Everyday' },
+  { re: /(bag|backpack)/, category: 'Accessories', type: 'Bag', formality: 'Casual', warmth: 0, season: 'All-Season', occasion: 'College / Everyday' },
   { re: /(cap|hat|beanie)/, category: 'Accessories', type: 'Cap', formality: 'Casual', warmth: 0, season: 'All-Season', occasion: 'College / Everyday' },
   { re: /(scarf|muffler)/, category: 'Accessories', type: 'Scarf', formality: 'Casual', warmth: 1, season: 'Winter', occasion: 'College / Everyday' },
 ];
@@ -1036,12 +1117,23 @@ function dominantColor(s: Sampler, x0: number, y0: number, x1: number, y1: numbe
   return rgbToHex(t.r / t.n, t.g / t.n, t.b / t.n);
 }
 
+function inferFit(hint: string, typ: string): Fit {
+  const h = lc(hint);
+  if (/(extra[-_ ]?oversized|baggy|super[-_ ]?boxy)/.test(h)) return 'extra-oversized';
+  if (/(oversized|relaxed|wide[-_ ]?leg|palazzo|cargo)/.test(h)) return 'oversized';
+  if (/(fitted|slim|skinny|tailored|wrap|cami|ribbed)/.test(h)) return 'fitted';
+  if (['Cami', 'Blouse', 'Knit Top'].includes(typ)) return 'fitted';
+  if (['Palazzo', 'Cargo Pants'].includes(typ)) return 'oversized';
+  return 'regular';
+}
+
 function buildDetected(
   rule: KeywordRule,
   hex: string,
   bbox: DetectedItem['bbox'],
   imageUrl: string | null,
   confidence: number,
+  hint = '',
 ): DetectedItem {
   const colorName = nearestColorName(hex);
   return {
@@ -1055,6 +1147,8 @@ function buildDetected(
     season: rule.season,
     occasion: rule.occasion,
     warmth: rule.warmth,
+    fit: inferFit(hint, rule.type),
+    gender: 'unisex',
     confidence,
     bbox,
     image_url: imageUrl,
@@ -1077,7 +1171,7 @@ export async function heuristicScan(file: File, mode: ScanMode): Promise<ScanRes
     const hex = sampler ? dominantColor(sampler, 0.2, 0.2, 0.8, 0.8) : '#9CA3AF';
     return {
       mode: 'single',
-      items: [buildDetected(rule, hex, null, full, 0.55)],
+      items: [buildDetected(rule, hex, null, full, 0.55, hint)],
       image_url: full,
       source: 'fallback',
       notes,
@@ -1098,7 +1192,7 @@ export async function heuristicScan(file: File, mode: ScanMode): Promise<ScanRes
   const items = regions.map(({ rule, y0, y1 }) => {
     const hex = sampler ? dominantColor(sampler, 0.3, y0, 0.7, y1) : '#9CA3AF';
     const bbox: [number, number, number, number] = [0.2, y0, 0.6, y1 - y0];
-    return buildDetected(rule, hex, bbox, cropToDataUrl(img, bbox[0], bbox[1], bbox[2], bbox[3]), 0.5);
+    return buildDetected(rule, hex, bbox, cropToDataUrl(img, bbox[0], bbox[1], bbox[2], bbox[3]), 0.5, hint);
   });
   return { mode: 'outfit', items, image_url: full, source: 'fallback', notes };
 }

@@ -13,14 +13,14 @@ from typing import Optional
 from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
 
 import config
 import database as db
 from models import (
-    BodyParams,
+    FITS,
     BulkCreateRequest,
     EndpointHealth,
+    Fit,
     LogWearRequest,
     McpResourceInfo,
     McpStatus,
@@ -91,6 +91,11 @@ if "allow_private_network" in inspect.signature(CORSMiddleware.__init__).paramet
 
 app.add_middleware(CORSMiddleware, **_cors_kwargs)
 app.mount("/uploads", StaticFiles(directory=str(config.UPLOAD_DIR)), name="uploads")
+_public_dir = config.BASE_DIR.parent / "frontend" / "public"
+if (_public_dir / "items").is_dir():
+    app.mount("/items", StaticFiles(directory=str(_public_dir / "items")), name="items")
+if (_public_dir / "models").is_dir():
+    app.mount("/models", StaticFiles(directory=str(_public_dir / "models")), name="models")
 
 
 # --------------------------------------------------------------------------- helpers
@@ -165,12 +170,13 @@ async def health() -> SystemStatus:
     endpoints = [
         _timed("GET", "/api/wardrobe", "Wardrobe database read", db.count_items),
         _timed("POST", "/api/scan", "Clothing scanner (uploads writable)", _upload_dir_writable),
+        _timed("POST", "/api/scan-full-outfit", "Full-body outfit scanner", _upload_dir_writable),
         _timed("POST", "/api/recommend", "AI outfit generator (closet has items)", lambda: db.count_items() > 0),
         _timed("POST", "/api/score", "Outfit rating", lambda: callable(gemini_ai.rate_outfit)),
-        _timed("POST", "/api/tryon", "Virtual try-on (uploads writable)", _upload_dir_writable),
+        _timed("POST", "/api/try-on", "Photorealistic virtual try-on", _upload_dir_writable),
         _timed("GET", "/api/weather", "Weather lookup", lambda: callable(get_weather)),
         _timed("POST", "/api/plan/trip", "Trip packing planner", lambda: callable(stylist.plan_trip)),
-        _timed("POST", "/api/shop/analyze", "Shopping analyzer", _upload_dir_writable),
+        _timed("POST", "/api/shopping-helper", "Shopping helper", _upload_dir_writable),
     ]
     return SystemStatus(
         online=True,
@@ -189,9 +195,10 @@ async def health() -> SystemStatus:
 async def list_wardrobe(
     category: Optional[str] = Query(None, description="Tops, Bottoms, Footwear or Accessories"),
     status: Optional[str] = Query(None, description="Clean or In Laundry"),
-    q: Optional[str] = Query(None, description="Search name, color, occasion, type or season"),
+    q: Optional[str] = Query(None, description="Search name, color, occasion, type, season or fit"),
+    gender: Optional[str] = Query(None, description="women or men (includes unisex)"),
 ):
-    return db.list_items(category=category, status=status, q=q)
+    return db.list_items(category=category, status=status, q=q, gender=gender)
 
 
 @app.get("/api/wardrobe/stats", response_model=WardrobeStats, tags=["Wardrobe"], summary="Closet statistics")
@@ -245,10 +252,7 @@ async def weather(city: str = Query(config.DEFAULT_CITY, max_length=80)):
     return await get_weather(city)
 
 
-# --------------------------------------------------------------------------- scanner
-@app.post("/api/scan", response_model=ScanResult, tags=["Scanner"], summary="Detect clothing items in a photo")
-async def scan(file: UploadFile = File(...), mode: ScanMode = Form("auto")):
-    """Upload a photo; returns editable detected items. Outfit photos are cropped per item."""
+async def _run_scan(file: UploadFile, mode: ScanMode) -> ScanResult:
     img = await _read_image(file)
     source_path = image_utils.save_image(img, "scan")
     result = await gemini_ai.scan_clothing(img, mode, file.filename or "")
@@ -263,10 +267,23 @@ async def scan(file: UploadFile = File(...), mode: ScanMode = Form("auto")):
     return result
 
 
+# --------------------------------------------------------------------------- scanner
+@app.post("/api/scan", response_model=ScanResult, tags=["Scanner"], summary="Detect clothing items in a photo")
+async def scan(file: UploadFile = File(...), mode: ScanMode = Form("auto")):
+    """Upload a single garment or outfit photo; returns editable detected items."""
+    return await _run_scan(file, mode)
+
+
+@app.post("/api/scan-full-outfit", response_model=ScanResult, tags=["Scanner"], summary="Auto-detect and separate all items from a full-body outfit photo")
+async def scan_full_outfit(file: UploadFile = File(...)):
+    """Upload a full-body photo wearing a complete outfit; separates every visible piece."""
+    return await _run_scan(file, "outfit")
+
+
 # --------------------------------------------------------------------------- stylist
 @app.post("/api/recommend", response_model=Outfit, tags=["Stylist"], summary="Generate an outfit")
 async def recommend(req: RecommendRequest):
-    items = db.list_items()
+    items = db.list_items(gender=req.gender)
     wx = await get_weather(req.city) if req.adapt_weather else None
     return await gemini_ai.generate_outfit(items, req, wx)
 
@@ -277,15 +294,28 @@ async def score(req: ScoreRequest):
     if not selected:
         raise HTTPException(status_code=404, detail="None of the selected items exist in your wardrobe.")
     wx = await get_weather(req.city) if req.city else None
-    return await gemini_ai.rate_outfit(selected, req.occasion, wx, db.list_items())
+    return await gemini_ai.rate_outfit(
+        selected,
+        req.occasion,
+        wx,
+        db.list_items(gender=req.gender),
+        body_shape=req.body_shape,
+        height_cm=req.height_cm,
+        waist_in=req.waist_in,
+        fit=req.fit,
+    )
 
 
-@app.post("/api/tryon", response_model=TryOnResult, tags=["Stylist"], summary="Render a virtual try-on preview")
+@app.post("/api/try-on", response_model=TryOnResult, tags=["Stylist"], summary="Generate a photorealistic virtual try-on")
+@app.post("/api/tryon", response_model=TryOnResult, include_in_schema=False)
 async def tryon_render(
     item_ids: str = Form(..., description="JSON array of wardrobe item ids"),
-    model_kind: str = Form("avatar"),
-    model_id: str = Form(""),
-    body: str = Form("{}", description="JSON BodyParams"),
+    fit: str = Form("regular", description="fitted, regular, oversized, or extra-oversized"),
+    body_shape: str = Form("hourglass", description="petite, slim, athletic, hourglass, pear, or broad"),
+    body_label: str = Form("", description="Human-readable body type label, e.g. 'Pear-Shaped' or 'Chubby / Plus-Size'"),
+    height_cm: float = Form(168.0, description="User height in cm"),
+    waist_in: float = Form(28.0, description="User waist in inches"),
+    model_photo_url: str = Form("", description="URL/path of selected studio model photo"),
     photo: Optional[UploadFile] = File(None),
 ):
     try:
@@ -294,17 +324,21 @@ async def tryon_render(
             raise ValueError
     except ValueError:
         raise HTTPException(status_code=400, detail="item_ids must be a JSON array of item id strings.")
-    if model_kind not in ("avatar", "studio", "custom", "photo"):
-        raise HTTPException(status_code=400, detail="model_kind must be avatar, studio, custom or photo.")
-    try:
-        params = BodyParams(**json.loads(body or "{}"))
-    except (ValueError, TypeError, ValidationError):
-        raise HTTPException(status_code=400, detail="body must be a JSON object with valid BodyParams fields.")
+    resolved_fit: Fit = fit if fit in FITS else "regular"  # type: ignore[assignment]
     items = db.get_items_by_ids(ids)
     if not items:
         raise HTTPException(status_code=404, detail="None of the selected items exist in your wardrobe.")
     img = await _read_image(photo) if photo is not None and photo.filename else None
-    return await tryon.render_tryon(items, model_kind, model_id, params, img)
+    return await tryon.render_tryon(
+        items,
+        fit=resolved_fit,
+        body_shape=body_shape,
+        body_label=body_label,
+        height_cm=height_cm,
+        waist_in=waist_in,
+        model_photo_url=model_photo_url,
+        photo=img,
+    )
 
 
 # --------------------------------------------------------------------------- planner
@@ -314,8 +348,9 @@ async def plan_trip(req: TripRequest):
     return await gemini_ai.plan_trip(db.list_items(), req, wx)
 
 
-@app.post("/api/shop/analyze", response_model=ShoppingAnalysis, tags=["Planner"],
-          summary="Should I buy this? Duplicate check and compatibility")
+@app.post("/api/shopping-helper", response_model=ShoppingAnalysis, tags=["Planner"],
+          summary="Should I buy this? Duplicate check and outfit pairing helper")
+@app.post("/api/shop/analyze", response_model=ShoppingAnalysis, include_in_schema=False)
 async def shop_analyze(file: UploadFile = File(...)):
     img = await _read_image(file)
     path = image_utils.save_image(img, "shop")

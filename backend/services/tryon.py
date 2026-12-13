@@ -1,130 +1,191 @@
-"""Virtual look preview.
+"""Photorealistic AI Virtual Try-On service (free-tier compatible, identity & color locked).
 
-Two render paths:
-1. Gemini image model (only when the user supplied a personal photo and a key is configured).
-2. A polished local Pillow composite: an editorial "look preview" card with a mannequin shaped by the
-   body parameters, color-blocked with the selected garments, plus a column of garment thumbnails.
-
-Never raises: any failure degrades to a `TryOnResult(method="local")` with a friendly message.
+Flow:
+1. Locks each studio model preset (Aanya, Zara, Naina, Meera, Aarav, Kabir, Rohan) to its
+   exact canonical appearance profile (age, ethnicity, hair, skin tone, body build). For
+   user-uploaded photos, uses `gemini-3.5-flash-lite` vision to extract their exact hair,
+   skin tone, facial features, and body proportions.
+2. Formats selected garments with strict slot-by-slot color & cut separation so top,
+   outerwear, bottom, footwear, and accessories never bleed colors or hallucinate props.
+3. Calls `gemini-3.5-flash-lite` multimodally (model photo + garment photos) to refine the
+   strict color-locked photography prompt and produce brief stylist feedback.
+4. Fetches the studio image from Pollinations Flux (`https://image.pollinations.ai/prompt/...`
+   with `User-Agent`, 45s timeout, retry) and returns it as a base64 JPEG data URL.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import logging
-import uuid
+import urllib.parse
 from pathlib import Path
 from typing import Optional
 
 import httpx
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageOps
+from pydantic import BaseModel
 
 import config
-from models import OUTERWEAR_TYPES, BodyParams, TryOnResult, WardrobeItem
+from models import OUTERWEAR_TYPES, Fit, TryOnResult, WardrobeItem
 from services import gemini_ai
-from services.similarity import hex_to_rgb
 
 logger = logging.getLogger(__name__)
 
-W, H = 900, 1200
-SS = 2  # supersampling factor for the mannequin layer
-BG = (250, 250, 250)
-INK = (17, 24, 39)
-MUTED = (107, 114, 128)
-LINE = (229, 231, 235)
-_OUTER = {t.lower() for t in OUTERWEAR_TYPES}
-_MAX_IMAGE_BYTES = 8 * 1024 * 1024
+_MAX_IMAGE_BYTES = 10 * 1024 * 1024
+_FRONTEND_PUBLIC = (config.BASE_DIR.parent / "frontend" / "public").resolve()
 
-# (shoulder, waist, hip) widths in head-heights for each body shape preset.
-_SHAPES = {
-    "rectangle": (1.95, 1.62, 1.82),
-    "inverted-triangle": (2.3, 1.55, 1.66),
-    "pear": (1.74, 1.46, 2.12),
-    "hourglass": (1.95, 1.28, 2.02),
+_CANONICAL_MODELS: dict[str, dict[str, str]] = {
+    "women-aanya": {
+        "name": "Aanya",
+        "body_label": "Slim / Petite",
+        "profile": (
+            "22-year-old Indian woman, slim petite build, straight dark brown shoulder-length hair, "
+            "fair-wheatish skin tone, front-facing natural calm expression"
+        ),
+    },
+    "women-zara": {
+        "name": "Zara",
+        "body_label": "Pear-Shaped",
+        "profile": (
+            "24-year-old Indian woman, pear-shaped build with narrower shoulders and fuller wider hips, "
+            "wavy black hair tied in a low ponytail, medium warm skin tone, front-facing natural expression"
+        ),
+    },
+    "women-naina": {
+        "name": "Naina",
+        "body_label": "Curvy / Hourglass",
+        "profile": (
+            "25-year-old Indian woman, curvy hourglass figure with balanced bust and hips and defined waist, "
+            "long glossy black hair, wheatish skin tone, front-facing natural expression"
+        ),
+    },
+    "women-meera": {
+        "name": "Meera",
+        "body_label": "Chubby / Plus-Size",
+        "profile": (
+            "26-year-old Indian woman, chubby plus-size build with fuller arms, waist, and hips, "
+            "soft dark brown layered hair, warm olive skin tone, front-facing natural expression"
+        ),
+    },
+    "men-aarav": {
+        "name": "Aarav",
+        "body_label": "Slim",
+        "profile": (
+            "23-year-old Indian man, slim lean build, neat short black hair, "
+            "wheatish skin tone, front-facing natural calm expression"
+        ),
+    },
+    "men-kabir": {
+        "name": "Kabir",
+        "body_label": "Athletic",
+        "profile": (
+            "25-year-old Indian man, athletic broad-shouldered build with toned chest and tapered waist, "
+            "short textured black hair, medium warm skin tone, front-facing natural expression"
+        ),
+    },
+    "men-rohan": {
+        "name": "Rohan",
+        "body_label": "Broad / Heavy",
+        "profile": (
+            "27-year-old Indian man, heavy broad build with fuller chest and torso, "
+            "neat short black hair and light stubble, warm tan skin tone, front-facing natural expression"
+        ),
+    },
 }
 
-
-# --------------------------------------------------------------------------- fonts
-_FONT_CACHE: dict[tuple[str, int], ImageFont.ImageFont] = {}
-_FONT_FILES = {
-    "sans": ["DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "Arial.ttf", "LiberationSans-Regular.ttf"],
-    "bold": ["DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "Arial Bold.ttf", "LiberationSans-Bold.ttf"],
-    "serif": ["DejaVuSerif.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf", "LiberationSerif-Regular.ttf", "Georgia.ttf"],
+_FIT_PROMPTS: dict[str, str] = {
+    "fitted": "tailored fitted cut closely following the torso and shoulders",
+    "regular": "classic regular fit with comfortable natural drape",
+    "oversized": "relaxed oversized fit with dropped shoulders and loose fabric folds",
+    "extra-oversized": "boxy extra-oversized fit with generous drop-shoulders and wide drape",
 }
 
+_SHAPE_PROMPTS: dict[str, str] = {
+    "petite": "Slim / Petite build with compact proportions",
+    "slim": "Slim lean build",
+    "pear": "Pear-Shaped build with narrower shoulders and fuller hips",
+    "athletic": "Athletic broad-shouldered build",
+    "hourglass": "Curvy / Hourglass figure",
+    "broad": "Chubby / Plus-Size / Heavy broad build with fuller torso and limbs",
+}
 
-def _font(kind: str, size: int) -> ImageFont.ImageFont:
-    key = (kind, size)
-    if key in _FONT_CACHE:
-        return _FONT_CACHE[key]
-    font: Optional[ImageFont.ImageFont] = None
-    for name in _FONT_FILES.get(kind, []):
-        try:
-            font = ImageFont.truetype(name, size)
-            break
-        except OSError:
-            continue
-    if font is None:
-        try:
-            font = ImageFont.load_default(size)
-        except TypeError:  # very old Pillow
-            font = ImageFont.load_default()
-    _FONT_CACHE[key] = font
-    return font
+_NEGATIVE_RULES = (
+    "Keep the exact same person, face, hair, skin tone, and body shape. "
+    "Realistic natural face and eyes, crisp studio fashion photography, plain light-grey seamless studio background. "
+    "Do NOT change garment colors, do NOT bleed top colors into bottoms or shoes, "
+    "do NOT add hats, beanies, sunglasses, or unrequested accessories."
+)
 
 
-def _text_w(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> float:
-    return draw.textlength(text, font=font)
+class _TryOnPromptSchema(BaseModel):
+    prompt: str
+    stylist_critique: str
 
 
-def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_w: float, max_lines: int) -> list[str]:
-    words = text.split()
-    lines: list[str] = []
-    cur = ""
-    for word in words:
-        trial = f"{cur} {word}".strip()
-        if _text_w(draw, trial, font) <= max_w or not cur:
-            cur = trial
-        else:
-            lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        last = lines[-1]
-        while last and _text_w(draw, last + "…", font) > max_w:
-            last = last[:-1]
-        lines[-1] = last.rstrip() + "…"
-    return lines
+def _short_err(exc: Exception, limit: int = 180) -> str:
+    msg = " ".join(str(exc).split())
+    text = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-# --------------------------------------------------------------------------- color helpers
-def _rgb(hex_color: str) -> tuple[int, int, int]:
-    return hex_to_rgb(hex_color)
+def _canonical_profile(model_photo_url: str, body_shape: str, body_label: str) -> Optional[str]:
+    clean = (model_photo_url or "").split("?", 1)[0].lower()
+    for key, info in _CANONICAL_MODELS.items():
+        if key in clean:
+            return info["profile"]
+    return None
 
 
-def _shade(rgb: tuple[int, int, int], factor: float) -> tuple[int, int, int]:
-    if factor >= 0:
-        return tuple(int(c + (255 - c) * factor) for c in rgb)  # type: ignore[return-value]
-    return tuple(int(c * (1 + factor)) for c in rgb)  # type: ignore[return-value]
+def _slot_line(item: WardrobeItem, fit: Fit) -> str:
+    """Build a strict color-locked description for one selected garment."""
+    fit_txt = _FIT_PROMPTS.get(fit, _FIT_PROMPTS["regular"])
+    t_low = item.type.lower()
+    n_low = item.name.lower()
+    c = item.color
+
+    if item.category == "Tops" and item.type in OUTERWEAR_TYPES:
+        return f"Outerwear: {c} {item.name} worn neatly over the top layer ({fit_txt}, strictly {c})"
+    if item.category == "Tops":
+        anti_color = "NOT white, " if c.lower() != "white" else ""
+        cut_note = "full-length, NOT cropped, " if ("cami" in t_low or "shirt" in t_low or "tee" in t_low or "knit" in t_low) else ""
+        return f"Top: {c} {item.name} ({cut_note}{fit_txt}, {anti_color}strictly {c})"
+    if item.category == "Bottoms":
+        anti_color = "NOT pink, NOT grey, " if c.lower() in ("white", "crisp white") else ""
+        return f"Bottom: {c} {item.name} ({anti_color}color strictly {c} kept completely separate from top color)"
+    if item.category == "Footwear":
+        return f"Footwear: {c} {item.name} (strictly {c})"
+    if "tie" in t_low or "tie" in n_low:
+        return f"Tie: {c} {item.name} knotted neatly at collar (strictly {c})"
+    if "watch" in t_low:
+        return f"Wristwear: {c} {item.name} worn on left wrist (strictly {c})"
+    if "necklace" in t_low:
+        return f"Necklace: {c} {item.name} resting cleanly on collarbone (strictly {c})"
+    return f"Accessory: {c} {item.name} (strictly {c})"
 
 
-def _lum(rgb: tuple[int, int, int]) -> float:
-    return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255
+def _slot_breakdown(items: list[WardrobeItem], fit: Fit) -> str:
+    # Order logically: Top -> Outerwear -> Bottom -> Accessories -> Footwear
+    tops = [i for i in items if i.category == "Tops" and i.type not in OUTERWEAR_TYPES]
+    outer = [i for i in items if i.category == "Tops" and i.type in OUTERWEAR_TYPES]
+    bottoms = [i for i in items if i.category == "Bottoms"]
+    accs = [i for i in items if i.category == "Accessories"]
+    shoes = [i for i in items if i.category == "Footwear"]
+    ordered = [*tops, *outer, *bottoms, *accs, *shoes]
+    return "; ".join(_slot_line(it, fit) for it in ordered)
 
 
-# --------------------------------------------------------------------------- image fetching
-def _open_local(web_path: str) -> Optional[Image.Image]:
+def _open_under(root: Path, rel_path: str) -> Optional[Image.Image]:
     try:
-        root = config.UPLOAD_DIR.resolve()
-        target = (root / Path(web_path.split("?", 1)[0]).name).resolve()
-        if root not in target.parents or not target.is_file():
+        resolved_root = root.resolve()
+        clean = rel_path.split("?", 1)[0].lstrip("/")
+        target = (resolved_root / clean).resolve()
+        if resolved_root not in target.parents or not target.is_file():
             return None
         with Image.open(target) as im:
             return ImageOps.exif_transpose(im).convert("RGB")
     except Exception as exc:  # noqa: BLE001
-        logger.debug("local image open failed for %s: %s", web_path, exc)
+        logger.debug("Local image open failed for %s: %s", rel_path, exc)
         return None
 
 
@@ -133,7 +194,10 @@ async def _fetch_image(client: httpx.AsyncClient, url: str) -> Optional[Image.Im
         return None
     try:
         if url.startswith("/uploads/") or url.startswith("uploads/"):
-            return await asyncio.to_thread(_open_local, url)
+            rel = url.split("uploads/", 1)[1]
+            return await asyncio.to_thread(_open_under, config.UPLOAD_DIR, rel)
+        if url.startswith(("/items/", "/models/", "items/", "models/")):
+            return await asyncio.to_thread(_open_under, _FRONTEND_PUBLIC, url)
         if url.startswith(("http://", "https://")):
             resp = await client.get(url)
             resp.raise_for_status()
@@ -142,494 +206,263 @@ async def _fetch_image(client: httpx.AsyncClient, url: str) -> Optional[Image.Im
             with Image.open(io.BytesIO(resp.content)) as im:
                 return ImageOps.exif_transpose(im).convert("RGB")
     except Exception as exc:  # noqa: BLE001
-        logger.info("Skipping garment image %s: %s", url[:80], exc)
+        logger.info("Skipping image %s: %s", url[:80], exc)
     return None
+
+
+async def load_person_image(photo: Optional[Image.Image], model_photo_url: str = "") -> Optional[Image.Image]:
+    if photo is not None:
+        return photo.convert("RGB")
+    if not model_photo_url:
+        return None
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers={"User-Agent": "WardrobeAI/1.0"}) as client:
+        return await _fetch_image(client, model_photo_url)
 
 
 async def _fetch_all(items: list[WardrobeItem]) -> list[Optional[Image.Image]]:
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers={"User-Agent": "WardrobeAI/1.0"}) as client:
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers={"User-Agent": "WardrobeAI/1.0"}) as client:
         return list(await asyncio.gather(*(_fetch_image(client, it.image_url) for it in items)))
 
 
-def _save(img: Image.Image) -> str:
-    name = f"tryon-{uuid.uuid4().hex[:12]}.jpg"
-    img.convert("RGB").save(config.UPLOAD_DIR / name, format="JPEG", quality=92, optimize=True)
-    return f"/uploads/{name}"
+def _to_data_url(raw_bytes: bytes) -> str:
+    """Validate image bytes with Pillow, normalize to JPEG, and encode as a base64 data URL."""
+    with Image.open(io.BytesIO(raw_bytes)) as im:
+        rgb = ImageOps.exif_transpose(im).convert("RGB")
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=92, optimize=True)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{b64}"
 
 
-# --------------------------------------------------------------------------- mannequin drawing
-class _Figure:
-    """Geometry of the mannequin in base (non-supersampled) coordinates."""
-
-    def __init__(self, body: BodyParams, panel: tuple[int, int, int, int]):
-        px0, py0, px1, py1 = panel
-        self.cx = (px0 + px1) / 2
-        hs = (max(150.0, min(195.0, body.height_cm)) - 150) / 45
-        avail = (py1 - py0) - 120
-        self.fig_h = avail * (0.84 + 0.16 * hs)
-        self.ground = py1 - 48
-        self.top = self.ground - self.fig_h
-        self.h = self.fig_h / 8.0  # head height
-        sh, wa, hp = _SHAPES.get(body.shape, _SHAPES["rectangle"])
-        waist_factor = 0.75 + (max(24.0, min(42.0, body.waist_in)) - 24) / 18 * 0.55
-        self.sh, self.wa, self.hp = sh * self.h, wa * self.h * waist_factor, hp * self.h * (0.96 + 0.04 * waist_factor)
-        self.skin = _rgb(body.skin_tone if body.skin_tone.startswith("#") and len(body.skin_tone) == 7 else "#C68E6A")
-
-    def y(self, u: float) -> float:
-        return self.top + u * self.h
-
-    def arm_points(self, side: int) -> list[tuple[float, float]]:
-        s = side
-        return [
-            (self.cx + s * (self.sh / 2 - 0.12 * self.h), self.y(1.68)),
-            (self.cx + s * (self.sh / 2 + 0.16 * self.h), self.y(3.0)),
-            (self.cx + s * (self.sh / 2 + 0.3 * self.h), self.y(4.3)),
-        ]
-
-    def leg_points(self, side: int) -> list[tuple[float, float]]:
-        s = side
-        return [
-            (self.cx + s * self.hp * 0.24, self.y(4.15)),
-            (self.cx + s * self.hp * 0.215, self.y(5.95)),
-            (self.cx + s * self.hp * 0.19, self.y(7.62)),
-        ]
-
-
-def _spline(points: list[tuple[float, float]], per: int = 8) -> list[tuple[float, float]]:
-    """Catmull-Rom spline through points."""
-    if len(points) < 3:
-        return points
-    pts = [points[0]] + points + [points[-1]]
-    out: list[tuple[float, float]] = []
-    for i in range(1, len(pts) - 2):
-        p0, p1, p2, p3 = pts[i - 1], pts[i], pts[i + 1], pts[i + 2]
-        for k in range(per):
-            t = k / per
-            t2, t3 = t * t, t * t * t
-            out.append((
-                0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
-                0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3),
-            ))
-    out.append(points[-1])
-    return out
-
-
-class _Canvas:
-    """Thin supersampling wrapper: callers use base coordinates."""
-
-    def __init__(self, size: tuple[int, int]):
-        self.img = Image.new("RGBA", (size[0] * SS, size[1] * SS), (0, 0, 0, 0))
-        self.d = ImageDraw.Draw(self.img)
-
-    def poly(self, pts: list[tuple[float, float]], fill: tuple[int, int, int], outline: bool = True) -> None:
-        sp = [(x * SS, y * SS) for x, y in pts]
-        self.d.polygon(sp, fill=fill + (255,))
-        if outline:
-            ol = _shade(fill, -0.22) + (255,)
-            self.d.line(sp + [sp[0]], fill=ol, width=SS * 1, joint="curve")
-
-    def circle(self, c: tuple[float, float], r: float, fill: tuple[int, int, int]) -> None:
-        x, y = c
-        self.d.ellipse(((x - r) * SS, (y - r) * SS, (x + r) * SS, (y + r) * SS), fill=fill + (255,))
-
-    def ellipse(self, box: tuple[float, float, float, float], fill: tuple[int, int, int], outline: Optional[tuple[int, int, int]] = None) -> None:
-        self.d.ellipse(tuple(v * SS for v in box), fill=fill + (255,), outline=(outline + (255,)) if outline else None, width=SS)
-
-    def line(self, pts: list[tuple[float, float]], fill: tuple[int, int, int], width: float) -> None:
-        self.d.line([(x * SS, y * SS) for x, y in pts], fill=fill + (255,), width=max(1, int(width * SS)), joint="curve")
-
-    def rrect(self, box: tuple[float, float, float, float], r: float, fill: tuple[int, int, int], outline: bool = True) -> None:
-        self.d.rounded_rectangle(tuple(v * SS for v in box), radius=r * SS, fill=fill + (255,), outline=(_shade(fill, -0.22) + (255,)) if outline else None, width=SS)
-
-    def limb(self, pts: list[tuple[float, float]], widths: list[float], fill: tuple[int, int, int], outline: bool = False) -> None:
-        """Tapered limb along a polyline with rounded joints."""
-        for i in range(len(pts) - 1):
-            (x0, y0), (x1, y1) = pts[i], pts[i + 1]
-            dx, dy = x1 - x0, y1 - y0
-            ln = (dx * dx + dy * dy) ** 0.5 or 1.0
-            nx, ny = -dy / ln, dx / ln
-            w0, w1 = widths[i] / 2, widths[i + 1] / 2
-            quad = [(x0 + nx * w0, y0 + ny * w0), (x1 + nx * w1, y1 + ny * w1), (x1 - nx * w1, y1 - ny * w1), (x0 - nx * w0, y0 - ny * w0)]
-            self.d.polygon([(x * SS, y * SS) for x, y in quad], fill=fill + (255,))
-        for (x, y), w in zip(pts, widths):
-            self.circle((x, y), w / 2, fill)
-
-
-def _torso_outline(f: _Figure, ease: float, hem_u: float, neck_half: float) -> list[tuple[float, float]]:
-    """Closed polygon for a garment covering shoulders to hem (offsets in px, rows in head units)."""
-    sh, wa, hp = f.sh * ease, f.wa * ease, f.hp * ease
-    left = [
-        (-neck_half * f.h, 1.14),
-        (-(neck_half + 0.04) * f.h, 1.3),
-        (-sh * 0.36, 1.45),
-        (-sh * 0.5, 1.66),
-        (-sh * 0.46, 2.35),
-        (-wa * 0.5, 3.05),
-        (-hp * 0.5, 3.85),
-        (-hp * 0.5, hem_u),
-    ]
-    pts_l = _spline([(f.cx + dx, f.y(u)) for dx, u in left], 6)
-    pts_r = [(2 * f.cx - x, y) for x, y in reversed(pts_l)]
-    return pts_l + pts_r
-
-
-def _draw_mannequin(canvas: _Canvas, f: _Figure, items: list[WardrobeItem]) -> None:
-    skin = f.skin
-    skin_dark = _shade(skin, -0.1)
-    h, cx = f.h, f.cx
-
-    top_items = [i for i in items if i.category == "Tops"]
-    outers = [i for i in top_items if i.type.lower() in _OUTER]
-    inners = [i for i in top_items if i.type.lower() not in _OUTER]
-    inner = inners[0] if inners else None
-    outer = outers[0] if outers else None
-    bottom = next((i for i in items if i.category == "Bottoms"), None)
-    shoes = next((i for i in items if i.category == "Footwear"), None)
-    accs = [i for i in items if i.category == "Accessories"]
-
-    def acc_of(*types: str) -> Optional[WardrobeItem]:
-        return next((a for a in accs if a.type.lower() in types), None)
-
-    backpack = acc_of("bag", "backpack")
-    # backpack body sits behind the torso
-    if backpack is not None and backpack.name.lower().find("tote") < 0:
-        c = _rgb(backpack.color_hex)
-        canvas.rrect((cx - f.sh * 0.55, f.y(1.75), cx + f.sh * 0.55, f.y(3.9)), 0.28 * h, _shade(c, -0.08))
-
-    # ---- base body
-    for s in (-1, 1):
-        canvas.limb(f.leg_points(s), [f.hp * 0.44, f.hp * 0.3, f.hp * 0.2], skin)
-    torso = _torso_outline(f, 1.0, 4.05, 0.3)
-    canvas.poly(torso, skin, outline=False)
-    canvas.rrect((cx - 0.17 * h, f.y(0.85), cx + 0.17 * h, f.y(1.35)), 0.08 * h, skin_dark, outline=False)
-    for s in (-1, 1):
-        canvas.limb(f.arm_points(s), [0.44 * h, 0.34 * h, 0.26 * h], skin)
-    canvas.ellipse((cx - 0.34 * h, f.y(0.0), cx + 0.34 * h, f.y(1.0)), skin)
-
-    # ---- bottoms
-    if bottom is not None:
-        c = _rgb(bottom.color_hex)
-        t = bottom.type.lower()
-        short = t == "shorts"
-        taper = 0.86 if t in ("joggers",) else (1.12 if "cargo" in t else 1.0)
-        waist_pts = [(cx - f.wa * 0.46, f.y(3.1)), (cx + f.wa * 0.46, f.y(3.1)), (cx + f.hp * 0.5, f.y(3.95)), (cx + f.hp * 0.1, f.y(4.45)), (cx - f.hp * 0.1, f.y(4.45)), (cx - f.hp * 0.5, f.y(3.95))]
-        for s in (-1, 1):
-            pts = f.leg_points(s)
-            end_u = 5.7 if short else 7.5
-            end_pt = (pts[1][0] + (pts[2][0] - pts[1][0]) * ((end_u - 5.95) / 1.67), f.y(end_u)) if not short else (pts[1][0], f.y(end_u))
-            seq = [pts[0], pts[1], end_pt] if not short else [pts[0], (pts[0][0] + (pts[1][0] - pts[0][0]) * 0.8, f.y(5.2)), end_pt]
-            w0 = f.hp * 0.5 * taper
-            w1 = f.hp * 0.37 * taper
-            w2 = f.hp * (0.34 if short else 0.26) * (0.8 if t in ("joggers",) else 1.0) * (1.0 if short else taper)
-            canvas.limb(seq, [w0, w1, w2][: len(seq)], c)
-        canvas.poly(waist_pts, c)
-        canvas.line([(cx, f.y(3.98)), (cx, f.y(4.45))], _shade(c, -0.28), 1.2)
-
-    # ---- footwear
-    if shoes is not None:
-        c = _rgb(shoes.color_hex)
-        boots = shoes.type.lower() == "boots"
-        sole = _shade(c, -0.45) if _lum(c) > 0.2 else (235, 235, 232)
-        for s in (-1, 1):
-            ax = f.leg_points(s)[2][0]
-            top_y = f.y(7.15 if boots else 7.5)
-            toe = ax + s * 0.5 * h
-            back, front = ax - s * 0.2 * h, ax + s * 0.2 * h
-            canvas.poly([(back, top_y), (front, top_y), (front + s * 0.02 * h, f.y(7.72)), (toe, f.y(7.82)), (toe + s * 0.06 * h, f.y(7.97)), (back - s * 0.02 * h, f.y(7.97))], c)
-            x_lo, x_hi = sorted((back - s * 0.04 * h, toe + s * 0.1 * h))
-            canvas.rrect((x_lo, f.y(7.93), x_hi, f.y(8.04)), 0.05 * h, sole, outline=True)
-
-    # ---- tops
-    def draw_sleeves(item: WardrobeItem, color: tuple[int, int, int], long_sleeve: bool, scale: float) -> None:
-        for s in (-1, 1):
-            a = f.arm_points(s)
-            pts = [a[0], a[1]] if not long_sleeve else [a[0], a[1], (a[2][0], a[2][1] - 0.08 * h)]
-            if not long_sleeve:
-                pts = [a[0], (a[0][0] + (a[1][0] - a[0][0]) * 0.55, a[0][1] + (a[1][1] - a[0][1]) * 0.55)]
-            widths = [0.5 * h * scale, 0.44 * h * scale, 0.36 * h * scale]
-            canvas.limb(pts, widths[: len(pts)] if long_sleeve else [0.52 * h * scale, 0.5 * h * scale], color)
-
-    def draw_top(item: WardrobeItem, ease: float, hem_u: float, open_front: Optional[tuple[int, int, int]] = None) -> None:
-        c = _rgb(item.color_hex)
-        t = item.type.lower()
-        long_sleeve = t not in ("t-shirt", "polo", "tee")
-        draw_sleeves(item, c, long_sleeve, ease)
-        body = _torso_outline(f, ease, hem_u, 0.3)
-        canvas.poly(body, c)
-        # neckline / collar details
-        light, dark = _shade(c, 0.25), _shade(c, -0.25)
-        if open_front is not None:
-            canvas.poly([(cx - 0.17 * h, f.y(1.3)), (cx + 0.17 * h, f.y(1.3)), (cx + 0.14 * h, f.y(hem_u)), (cx - 0.14 * h, f.y(hem_u))], open_front)
-            canvas.line([(cx - 0.3 * h, f.y(1.2)), (cx - 0.15 * h, f.y(2.4)), (cx - 0.14 * h, f.y(hem_u))], dark, 1.0)
-            canvas.line([(cx + 0.3 * h, f.y(1.2)), (cx + 0.15 * h, f.y(2.4)), (cx + 0.14 * h, f.y(hem_u))], dark, 1.0)
-        elif t in ("shirt", "polo", "overshirt"):
-            canvas.poly([(cx - 0.3 * h, f.y(1.14)), (cx, f.y(1.62)), (cx - 0.06 * h, f.y(1.12))], light)
-            canvas.poly([(cx + 0.3 * h, f.y(1.14)), (cx, f.y(1.62)), (cx + 0.06 * h, f.y(1.12))], light)
-            canvas.line([(cx, f.y(1.62)), (cx, f.y(hem_u))], dark, 1.1)
-        elif t in ("hoodie",):
-            canvas.ellipse((cx - 0.42 * h, f.y(1.05), cx + 0.42 * h, f.y(1.6)), _shade(c, -0.12), outline=dark)
-            canvas.rrect((cx - f.hp * 0.32, f.y(3.2), cx + f.hp * 0.32, f.y(3.75)), 0.1 * h, _shade(c, -0.08))
-        else:
-            canvas.d.arc(((cx - 0.3 * h) * SS, f.y(0.95) * SS, (cx + 0.3 * h) * SS, f.y(1.55) * SS), 10, 170, fill=dark + (255,), width=2 * SS)
-
-    inner_color = _rgb(inner.color_hex) if inner else (240, 240, 240)
-    if inner is not None:
-        draw_top(inner, 1.06, 3.92 if inner.type.lower() in ("t-shirt", "polo") else 4.0)
-    if backpack is not None:
-        c = _rgb(backpack.color_hex)
-        for s in (-1, 1):
-            canvas.line([(cx + s * 0.3 * h, f.y(1.4)), (cx + s * f.sh * 0.3, f.y(2.4)), (cx + s * f.sh * 0.34, f.y(3.4))], _shade(c, -0.05), 0.11 * h)
-    if outer is not None:
-        t = outer.type.lower()
-        opens = t in ("jacket", "blazer", "overshirt")
-        if opens and inner is None:
-            inner_color = _shade(skin, 0.0)
-        draw_top(outer, 1.14, 4.15 if t in ("jacket", "blazer") else 4.05, open_front=inner_color if opens else None)
-
-    # ---- accessories
-    belt = acc_of("belt")
-    if belt is not None:
-        c = _rgb(belt.color_hex)
-        canvas.rrect((cx - f.wa * 0.54, f.y(3.06), cx + f.wa * 0.54, f.y(3.22)), 0.03 * h, c)
-        canvas.rrect((cx - 0.07 * h, f.y(3.04), cx + 0.07 * h, f.y(3.24)), 0.02 * h, (201, 162, 74))
-    watch = acc_of("watch")
-    # hands (drawn after sleeves so cuffs overlap skin)
-    for s in (-1, 1):
-        a = f.arm_points(s)[2]
-        canvas.limb([(a[0], a[1] - 0.15 * h), (a[0] + s * 0.02 * h, a[1] + 0.35 * h)], [0.27 * h, 0.22 * h], skin)
-    if watch is not None:
-        a = f.arm_points(-1)[2]
-        c = _rgb(watch.color_hex)
-        canvas.rrect((a[0] - 0.17 * h, a[1] - 0.2 * h, a[0] + 0.17 * h, a[1] - 0.02 * h), 0.04 * h, _shade(c, -0.35))
-        canvas.circle((a[0], a[1] - 0.11 * h), 0.1 * h, c)
-    shades = acc_of("sunglasses", "glasses")
-    if shades is not None:
-        c = _rgb(shades.color_hex)
-        dark_lens = _shade(c, -0.55) if _lum(c) > 0.3 else c
-        for s in (-1, 1):
-            canvas.rrect((cx + s * 0.04 * h - (0 if s > 0 else 0.26 * h), f.y(0.38), cx + s * 0.04 * h + (0.26 * h if s > 0 else 0), f.y(0.58)), 0.07 * h, dark_lens)
-        canvas.line([(cx - 0.04 * h, f.y(0.43)), (cx + 0.04 * h, f.y(0.43))], c, 1.6)
-        canvas.line([(cx - 0.3 * h, f.y(0.43)), (cx - 0.37 * h, f.y(0.4))], c, 1.4)
-        canvas.line([(cx + 0.3 * h, f.y(0.43)), (cx + 0.37 * h, f.y(0.4))], c, 1.4)
-    cap = acc_of("cap", "hat")
-    if cap is not None:
-        c = _rgb(cap.color_hex)
-        canvas.d.pieslice(((cx - 0.4 * h) * SS, f.y(-0.12) * SS, (cx + 0.4 * h) * SS, f.y(0.62) * SS), 180, 360, fill=c + (255,))
-        canvas.rrect((cx - 0.1 * h, f.y(0.3), cx + 0.55 * h, f.y(0.4)), 0.04 * h, _shade(c, -0.12))
-
-
-def _gradient_shade(size: tuple[int, int]) -> Image.Image:
-    """Horizontal L-mode gradient: dark edges, light centre (used to add volume to flat color blocks)."""
-    w, hgt = size
-    row = Image.new("L", (w, 1))
-    row.putdata([int(max(0.0, abs((x / max(1, w - 1)) - 0.5) * 2) ** 2.2 * 70) for x in range(w)])
-    return row.resize((w, hgt), Image.BILINEAR)
-
-
-def _render_mannequin_panel(items: list[WardrobeItem], body: BodyParams, panel: tuple[int, int, int, int]) -> Image.Image:
-    px0, py0, px1, py1 = panel
-    pw, ph = px1 - px0, py1 - py0
-    figure = _Figure(body, panel)
-    canvas = _Canvas((W, H))
-    _draw_mannequin(canvas, figure, items)
-    fig = canvas.img.resize((W, H), Image.LANCZOS)
-
-    # volume: darken near the vertical edges of the figure
-    fx0 = int(figure.cx - figure.sh * 1.0)
-    fw = int(figure.sh * 2.0)
-    shade_mask = Image.new("L", (W, H), 0)
-    shade_mask.paste(_gradient_shade((fw, H)), (fx0, 0))
-    alpha = fig.getchannel("A")
-    dark = Image.new("RGBA", (W, H), (20, 24, 40, 255))
-    dark.putalpha(ImageChops.multiply(shade_mask, alpha))
-    fig = Image.alpha_composite(fig, dark)
-
-    panel_img = Image.new("RGBA", (pw, ph), (255, 255, 255, 255))
-    pd = ImageDraw.Draw(panel_img)
-    for yy in range(ph):  # soft vertical gradient: white to cool light grey
-        t = yy / ph
-        pd.line([(0, yy), (pw, yy)], fill=(int(255 - 12 * t), int(255 - 11 * t), int(255 - 8 * t), 255))
-    # ground shadow
-    sh_layer = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(sh_layer)
-    gy = figure.ground - py0
-    sd.ellipse((pw / 2 - figure.hp * 1.5, gy - 12, pw / 2 + figure.hp * 1.5, gy + 18), fill=(17, 24, 39, 70))
-    sh_layer = sh_layer.filter(ImageFilter.GaussianBlur(11))
-    panel_img = Image.alpha_composite(panel_img, sh_layer)
-    panel_img.alpha_composite(fig.crop(panel), (0, 0))
-    return panel_img
-
-
-# --------------------------------------------------------------------------- composite card
-def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
-    mask = Image.new("L", (size[0] * 3, size[1] * 3), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] * 3 - 1, size[1] * 3 - 1), radius=radius * 3, fill=255)
-    return mask.resize(size, Image.LANCZOS)
-
-
-def _paste_card(base: Image.Image, box: tuple[int, int, int, int], radius: int = 26, shadow: bool = True) -> None:
-    x0, y0, x1, y1 = box
-    if shadow:
-        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
-        ImageDraw.Draw(layer).rounded_rectangle((x0, y0 + 8, x1, y1 + 8), radius=radius, fill=(17, 24, 39, 26))
-        layer = layer.filter(ImageFilter.GaussianBlur(14))
-        base.alpha_composite(layer)
-    d = ImageDraw.Draw(base)
-    d.rounded_rectangle(box, radius=radius, fill=(255, 255, 255, 255), outline=LINE + (255,), width=1)
-
-
-def _cover(img: Image.Image, size: tuple[int, int]) -> Image.Image:
-    return ImageOps.fit(img, size, Image.LANCZOS, centering=(0.5, 0.35))
-
-
-def _contain(img: Image.Image, size: tuple[int, int], bg: tuple[int, int, int]) -> Image.Image:
-    canvas = Image.new("RGB", size, bg)
-    fitted = ImageOps.contain(img, size, Image.LANCZOS)
-    canvas.paste(fitted, ((size[0] - fitted.width) // 2, (size[1] - fitted.height) // 2))
-    return canvas
-
-
-def _compose_card(items: list[WardrobeItem], thumbs: list[Optional[Image.Image]], body: BodyParams, model_kind: str, model_id: str, photo: Optional[Image.Image]) -> Image.Image:
-    base = Image.new("RGBA", (W, H), BG + (255,))
-    d = ImageDraw.Draw(base)
-
-    # header
-    d.text((40, 34), "LOOK PREVIEW", font=_font("bold", 13), fill=MUTED)
-    d.text((40, 54), "Your outfit, styled", font=_font("serif", 34), fill=INK)
-
-    panel = (40, 116, 566, 1118)
-    _paste_card(base, panel, radius=30)
-    pw, ph = panel[2] - panel[0], panel[3] - panel[1]
-    if photo is not None:
-        inner = _cover(photo, (pw - 2, ph - 2)).convert("RGBA")
-        base.paste(inner, (panel[0] + 1, panel[1] + 1), _rounded_mask((pw - 2, ph - 2), 29))
-        label = "Your photo"
-    else:
-        mannequin = _render_mannequin_panel(items, body, panel)
-        base.paste(mannequin, (panel[0], panel[1]), _rounded_mask((pw, ph), 30))
-        shape = body.shape.replace("-", " ").capitalize()
-        kind = {"avatar": "Avatar", "studio": "Studio model", "custom": "Custom body", "photo": "Avatar"}.get(model_kind, "Avatar")
-        label = f"{kind} · {shape} · {body.height_cm:.0f} cm"
-    d = ImageDraw.Draw(base)
-    lf = _font("sans", 14)
-    tw = _text_w(d, label, lf)
-    chip = (panel[0] + 22, panel[1] + 20, panel[0] + 22 + int(tw) + 28, panel[1] + 52)
-    d.rounded_rectangle(chip, radius=16, fill=(255, 255, 255, 235), outline=LINE + (255,))
-    d.text((chip[0] + 14, chip[1] + 8), label, font=lf, fill=MUTED)
-
-    # right column: garment cards
-    cx0, cx1 = 600, 862
-    d.text((cx0, 126), f"IN THIS LOOK · {len(items)} PIECE{'S' if len(items) != 1 else ''}", font=_font("bold", 13), fill=MUTED)
-    shown = list(zip(items, thumbs))[:6]
-    top_y, bottom_y, gap = 156, 1118, 14
-    n = max(1, len(shown))
-    card_h = int(min(168, (bottom_y - top_y - gap * (n - 1)) / n))
-    for idx, (item, thumb) in enumerate(shown):
-        y0 = top_y + idx * (card_h + gap)
-        box = (cx0, y0, cx1, y0 + card_h)
-        _paste_card(base, box, radius=20)
-        d = ImageDraw.Draw(base)
-        ts = min(card_h - 24, 96)
-        ty0 = y0 + (card_h - ts) // 2
-        c = _rgb(item.color_hex)
-        if thumb is not None:
-            tile = _contain(thumb, (ts, ts), (244, 244, 246))
-        else:
-            tile = Image.new("RGB", (ts, ts), _shade(c, 0.0))
-            ImageDraw.Draw(tile).rectangle((0, ts - ts // 4, ts, ts), fill=_shade(c, -0.12))
-        base.paste(tile.convert("RGBA"), (cx0 + 12, ty0), _rounded_mask((ts, ts), 14))
-        tx = cx0 + 12 + ts + 14
-        avail = cx1 - tx - 12
-        nf, sf = _font("bold", 15), _font("sans", 12)
-        lines = _wrap(d, item.name, nf, avail, 2)
-        ty = y0 + 16
-        for line in lines:
-            d.text((tx, ty), line, font=nf, fill=INK)
-            ty += 20
-        sub = _wrap(d, f"{item.type} · {item.category}", sf, avail, 1)[0]
-        d.text((tx, ty + 2), sub, font=sf, fill=MUTED)
-        sy = y0 + card_h - 40
-        d.ellipse((tx, sy, tx + 18, sy + 18), fill=c + (255,), outline=(0, 0, 0, 40), width=1)
-        d.text((tx + 26, sy + 1), _wrap(d, item.color, sf, avail - 26, 1)[0], font=sf, fill=INK)
-    if len(items) > 6:
-        d.text((cx0, bottom_y + 4), f"+ {len(items) - 6} more", font=_font("sans", 12), fill=MUTED)
-
-    # caption
-    cap = "Wardrobe AI · Look Preview"
-    d.text(((W - _text_w(d, cap, _font("sans", 13))) / 2, 1150), cap, font=_font("sans", 13), fill=MUTED)
-    return base.convert("RGB")
-
-
-# --------------------------------------------------------------------------- Gemini path
-async def _render_gemini(items: list[WardrobeItem], thumbs: list[Optional[Image.Image]], photo: Image.Image) -> Optional[str]:
-    from google.genai import errors, types
-
-    client = gemini_ai._get_client()  # noqa: SLF001
-    buf = io.BytesIO()
-    person = photo.convert("RGB")
-    person.thumbnail((1280, 1280))
-    person.save(buf, format="JPEG", quality=88)
-    contents: list = [types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg")]
-    described: list[str] = []
-    for item, thumb in zip(items, thumbs):
-        described.append(f"{item.name} ({item.color} {item.type})")
-        if thumb is not None:
-            tb = io.BytesIO()
-            g = thumb.convert("RGB")
-            g.thumbnail((768, 768))
-            g.save(tb, format="JPEG", quality=85)
-            contents.append(types.Part.from_bytes(data=tb.getvalue(), mime_type="image/jpeg"))
-    contents.append(
-        "The first image is the person. The following images (if any) are the garments to wear. "
-        "Create a realistic, full head-to-toe photo of THIS person (same face, hair, skin tone, body shape and pose) "
-        f"wearing exactly these pieces: {', '.join(described)}. "
-        "Match each garment's color, cut and details, keep natural lighting and fabric drape, use a clean neutral studio background, "
-        "and do not add extra clothing, text or logos."
+def _fallback_prompt_and_critique(
+    items: list[WardrobeItem],
+    fit: Fit,
+    body_shape: str,
+    body_label: str,
+    canonical: Optional[str],
+) -> tuple[str, str]:
+    person_desc = canonical or f"fashion model with a {body_label or _SHAPE_PROMPTS.get(body_shape, 'balanced build')}"
+    slots = _slot_breakdown(items, fit)
+    prompt = (
+        f"Full-body photorealistic studio fashion photograph of {person_desc}, standing front-facing. "
+        f"Wearing exact separate garments: {slots}. "
+        f"{_NEGATIVE_RULES}"
     )
-    cfg = types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"], temperature=0.4)
-    for attempt in range(3):
-        try:
-            resp = await client.aio.models.generate_content(model=config.GEMINI_IMAGE_MODEL, contents=contents, config=cfg)
-            for cand in (resp.candidates or [])[:1]:
-                for part in (cand.content.parts if cand.content and cand.content.parts else []):
-                    inline = getattr(part, "inline_data", None)
-                    if inline is not None and inline.data:
-                        with Image.open(io.BytesIO(inline.data)) as im:
-                            return _save(im)
-            raise ValueError("Gemini returned no image")
-        except errors.APIError as exc:
-            if getattr(exc, "code", None) in (429, 500, 503) and attempt < 2:
-                await asyncio.sleep(2 ** attempt + 0.3)
-                continue
-            raise
-    return None
+    critique = (
+        f"Balanced {fit.replace('-', ' ')} outfit tailored for {body_label or body_shape}: "
+        "each garment's hue and silhouette stay cleanly defined from top to footwear."
+    )
+    return prompt, critique
 
 
-# --------------------------------------------------------------------------- public API
+async def _analyze_with_gemini(
+    person: Optional[Image.Image],
+    items: list[WardrobeItem],
+    thumbs: list[Optional[Image.Image]],
+    fit: Fit,
+    body_shape: str,
+    body_label: str,
+    model_photo_url: str,
+) -> tuple[str, str, Optional[str]]:
+    """Inspect model/user photo + garment photos with `gemini-3.5-flash-lite` for a color & identity-locked prompt."""
+    canonical = _canonical_profile(model_photo_url, body_shape, body_label)
+    fallback_prompt, fallback_critique = _fallback_prompt_and_critique(items, fit, body_shape, body_label, canonical)
+    if not gemini_ai.is_configured():
+        return fallback_prompt, fallback_critique, "GEMINI_API_KEY not configured in backend/.env"
+
+    try:
+        from google.genai import errors, types
+
+        client = gemini_ai._get_client()  # noqa: SLF001
+        contents: list = []
+
+        if person is not None:
+            p_buf = io.BytesIO()
+            p_rgb = person.convert("RGB")
+            p_rgb.thumbnail((960, 960), Image.LANCZOS)
+            p_rgb.save(p_buf, format="JPEG", quality=85)
+            contents.append(types.Part.from_bytes(data=p_buf.getvalue(), mime_type="image/jpeg"))
+
+        for thumb in thumbs:
+            if thumb is not None:
+                tb = io.BytesIO()
+                g = thumb.convert("RGB")
+                g.thumbnail((512, 512), Image.LANCZOS)
+                g.save(tb, format="JPEG", quality=82)
+                contents.append(types.Part.from_bytes(data=tb.getvalue(), mime_type="image/jpeg"))
+
+        slot_spec = _slot_breakdown(items, fit)
+        identity_clause = (
+            f"LOCKED STUDIO MODEL IDENTITY (MUST preserve verbatim): {canonical}."
+            if canonical
+            else (
+                "USER PHOTO LIKENESS: Inspect Image 1 closely and extract the user's exact apparent gender, age, "
+                "hairstyle/length/color, skin tone, facial features, and body build so the portrait keeps their exact likeness."
+            )
+        )
+
+        contents.append(
+            "You are crafting a strict, color-locked fashion photography generation prompt.\n"
+            f"{identity_clause}\n"
+            f"TARGET BODY LABEL: {body_label or _SHAPE_PROMPTS.get(body_shape, 'balanced build')}.\n"
+            f"EXACT SLOT-BY-SLOT OUTFIT (keep every piece's color strictly isolated — NEVER blend colors across slots):\n{slot_spec}\n\n"
+            f"MANDATORY VISUAL CONSTRAINTS: {_NEGATIVE_RULES}\n\n"
+            "Return JSON with exactly two fields:\n"
+            "1. `prompt`: A single-paragraph photorealistic full-body fashion studio prompt (85-130 words, <=820 characters, "
+            "no line breaks or quotes) that explicitly states: (a) the exact person's identity, hair, skin tone, and body shape; "
+            "(b) each selected garment slot with its exact color and cut separately so top and bottom colors never bleed; "
+            "and (c) plain light-grey seamless studio background, natural face and eyes, zero hats/beanies/sunglasses/unrequested accessories.\n"
+            "2. `stylist_critique`: Concise 1-2 sentence styling feedback on color harmony and proportion for this body type."
+        )
+
+        model_name = config.GEMINI_MODEL or "gemini-3.5-flash-lite"
+        cfg = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=_TryOnPromptSchema,
+            temperature=0.25,
+        )
+
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                resp = await client.aio.models.generate_content(model=model_name, contents=contents, config=cfg)
+                parsed = (
+                    resp.parsed
+                    if isinstance(resp.parsed, _TryOnPromptSchema)
+                    else _TryOnPromptSchema.model_validate_json(resp.text or "{}")
+                )
+                raw_prompt = " ".join((parsed.prompt or "").split()).strip()
+                if not raw_prompt:
+                    prompt_text = fallback_prompt
+                else:
+                    # Ensure negative guardrails are always appended within URL budget.
+                    tail = " Plain light-grey studio background, realistic natural face, keep exact garment colors, no hats or unrequested accessories."
+                    prompt_text = (raw_prompt[:690].rstrip(" ,.") + "." + tail)[:850]
+                critique_text = " ".join((parsed.stylist_critique or "").split()).strip() or fallback_critique
+                return prompt_text, critique_text, None
+            except errors.APIError as exc:
+                last_exc = exc
+                code = getattr(exc, "code", None)
+                if code in (500, 503) and attempt == 0:
+                    await asyncio.sleep(1.2)
+                    continue
+                logger.exception("Gemini %s analysis failed (HTTP %s)", model_name, code)
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                logger.exception("Gemini %s analysis failed", model_name)
+                break
+
+        reason = f"{model_name}: {_short_err(last_exc)}" if last_exc else f"{model_name}: no prompt generated"
+        gemini_ai._set_error(reason)  # noqa: SLF001
+        return fallback_prompt, fallback_critique, reason
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Gemini try-on analysis setup failed")
+        reason = f"gemini-3.5-flash-lite: {_short_err(exc)}"
+        gemini_ai._set_error(reason)  # noqa: SLF001
+        return fallback_prompt, fallback_critique, reason
+
+
+async def _render_pollinations_data_url(prompt_text: str) -> tuple[Optional[str], Optional[str]]:
+    """Fetch a photorealistic image from Pollinations (45s timeout + retry + model=flux->default fallback)."""
+    compact = " ".join(prompt_text.split())[:850]
+    encoded = urllib.parse.quote(compact, safe="")
+    urls = [
+        f"https://image.pollinations.ai/prompt/{encoded}?width=768&height=1024&nologo=true&model=flux",
+        f"https://image.pollinations.ai/prompt/{encoded}?width=768&height=1024&nologo=true",
+    ]
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) WardrobeAI/1.0",
+        "Accept": "image/*",
+    }
+
+    last_exc: Optional[Exception] = None
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True, headers=headers) as client:
+        for url in urls:
+            for attempt in range(2):
+                try:
+                    resp = await client.get(url)
+                    if resp.status_code == 402:
+                        raise httpx.HTTPStatusError(
+                            "402 Payment Required on flux tier", request=resp.request, response=resp
+                        )
+                    resp.raise_for_status()
+                    if not resp.content or len(resp.content) > _MAX_IMAGE_BYTES:
+                        raise ValueError(f"Unexpected response size ({len(resp.content)} bytes)")
+                    data_url = await asyncio.to_thread(_to_data_url, resp.content)
+                    return data_url, None
+                except httpx.HTTPStatusError as exc:
+                    last_exc = exc
+                    logger.warning("Pollinations HTTP %s: %s", exc.response.status_code, exc)
+                    if exc.response.status_code == 402:
+                        break  # immediately fall back to default URL without model=flux
+                    if attempt == 0:
+                        await asyncio.sleep(1.5)
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    logger.warning("Pollinations attempt %d failed: %s", attempt + 1, exc)
+                    if attempt == 0:
+                        await asyncio.sleep(1.5)
+
+    if last_exc:
+        logger.exception("Pollinations try-on image generation failed after retries", exc_info=last_exc)
+        return None, f"Pollinations: {_short_err(last_exc)}"
+    return None, "Pollinations: unknown error"
+
+
 async def render_tryon(
     items: list[WardrobeItem],
-    model_kind: str,
-    model_id: str,
-    body: BodyParams,
-    photo: Optional[Image.Image],
+    fit: Fit = "regular",
+    body_shape: str = "hourglass",
+    body_label: str = "",
+    height_cm: float = 168.0,  # kept for backwards compatibility
+    waist_in: float = 28.0,    # kept for backwards compatibility
+    model_photo_url: str = "",
+    photo: Optional[Image.Image] = None,
 ) -> TryOnResult:
+    del height_cm, waist_in
+    reasons: list[str] = []
     try:
+        person = await load_person_image(photo, model_photo_url)
         thumbs = await _fetch_all(items)
-        note = ""
-        if photo is not None and gemini_ai.is_configured():
-            try:
-                url = await _render_gemini(items, thumbs, photo)
-                if url:
-                    return TryOnResult(image_url=url, method="gemini", message="Rendered by Gemini from your photo and the selected pieces.")
-            except Exception as exc:  # noqa: BLE001
-                gemini_ai._set_error(f"{type(exc).__name__}: {exc}")  # noqa: SLF001
-                logger.warning("Gemini try-on failed, using composite: %s", exc)
-                note = " Gemini was unavailable, so this is the local preview."
-        card = await asyncio.to_thread(_compose_card, items, thumbs, body, model_kind, model_id, photo)
-        url = await asyncio.to_thread(_save, card)
-        if photo is not None and not note:
-            note = " Add a Gemini API key for a realistic render of you wearing the pieces."
-        return TryOnResult(image_url=url, method="composite", message="Look preview composed locally." + note)
+
+        # 1. Analyze selected model/user photo + garment photos with gemini-3.5-flash-lite.
+        prompt_text, stylist_critique, gemini_reason = await _analyze_with_gemini(
+            person, items, thumbs, fit, body_shape, body_label, model_photo_url
+        )
+        if gemini_reason:
+            reasons.append(gemini_reason)
+
+        # 2. Generate photorealistic image via Pollinations Flux and return as base64 data URL.
+        data_url, pol_reason = await _render_pollinations_data_url(prompt_text)
+        if data_url:
+            return TryOnResult(
+                image_url=data_url,
+                method="pollinations",
+                message="Studio try-on rendered cleanly.",
+                stylist_critique=stylist_critique,
+                debug_reason=" | ".join(reasons) if reasons else None,
+            )
+        if pol_reason:
+            reasons.append(pol_reason)
+
+        # 3. Graceful lookbook fallback if image fetch fails after retries.
+        return TryOnResult(
+            image_url=None,
+            method="local",
+            message="Virtual try-on image service timed out — showing selected model and garments.",
+            stylist_critique=stylist_critique,
+            debug_reason=" | ".join(reasons) if reasons else "Try-on rendering unavailable",
+        )
     except Exception as exc:  # noqa: BLE001
-        logger.exception("render_tryon failed")
-        return TryOnResult(image_url=None, method="local", message=f"Could not render the preview on the server ({type(exc).__name__}); showing the instant local preview instead.")
+        logger.exception("Unhandled error inside render_tryon")
+        err = _short_err(exc)
+        gemini_ai._set_error(err)  # noqa: SLF001
+        reasons.append(err)
+        return TryOnResult(
+            image_url=None,
+            method="local",
+            message="Virtual try-on generation failed — showing selected model and garments.",
+            stylist_critique=None,
+            debug_reason=" | ".join(reasons),
+        )

@@ -24,8 +24,20 @@ Mood = Literal["Minimal & Clean", "Streetwear", "Bold", "Cozy", "Sharp"]
 Formality = Literal["Casual", "Smart Casual", "Formal", "Athleisure", "Festive"]
 ScanMode = Literal["auto", "single", "outfit"]
 WeatherIcon = Literal["clear", "clouds", "rain", "drizzle", "storm", "snow", "mist"]
-BodyShape = Literal["rectangle", "inverted-triangle", "pear", "hourglass"]
+BodyShape = Literal[
+    "petite",
+    "slim",
+    "athletic",
+    "hourglass",
+    "broad",
+    "rectangle",
+    "inverted-triangle",
+    "pear",
+]
 TryOnModelKind = Literal["avatar", "studio", "custom", "photo"]
+Gender = Literal["women", "men", "unisex"]
+StyleGender = Literal["women", "men"]
+Fit = Literal["fitted", "regular", "oversized", "extra-oversized"]
 
 CATEGORIES: list[str] = ["Tops", "Bottoms", "Footwear", "Accessories"]
 SEASONS: list[str] = ["All-Season", "Summer", "Winter", "Monsoon", "Spring/Autumn"]
@@ -38,9 +50,11 @@ OCCASIONS: list[str] = [
 ]
 MOODS: list[str] = ["Minimal & Clean", "Streetwear", "Bold", "Cozy", "Sharp"]
 FORMALITIES: list[str] = ["Casual", "Smart Casual", "Formal", "Athleisure", "Festive"]
+GENDERS: list[str] = ["women", "men", "unisex"]
+FITS: list[str] = ["fitted", "regular", "oversized", "extra-oversized"]
 
 # Tops whose `type` is one of these are an outer layer (the outfit's `outerwear` slot).
-OUTERWEAR_TYPES: list[str] = ["Jacket", "Blazer", "Hoodie", "Overshirt", "Sweater", "Sweatshirt"]
+OUTERWEAR_TYPES: list[str] = ["Jacket", "Blazer", "Coat", "Hoodie", "Overshirt", "Sweater", "Sweatshirt"]
 
 
 # --------------------------------------------------------------------------- wardrobe
@@ -54,6 +68,8 @@ class WardrobeItemBase(BaseModel):
     occasion: Occasion = "College / Everyday"
     formality: Formality = "Casual"
     warmth: int = Field(1, ge=0, le=5)
+    fit: Fit = "regular"
+    gender: Gender = "unisex"
     image_url: str = ""
 
 
@@ -72,6 +88,8 @@ class WardrobeItemUpdate(BaseModel):
     occasion: Optional[Occasion] = None
     formality: Optional[Formality] = None
     warmth: Optional[int] = Field(None, ge=0, le=5)
+    fit: Optional[Fit] = None
+    gender: Optional[Gender] = None
     status: Optional[ItemStatus] = None
     wear_count: Optional[int] = Field(None, ge=0)
     image_url: Optional[str] = None
@@ -129,6 +147,8 @@ class DetectedItem(BaseModel):
     season: Season
     occasion: Occasion
     warmth: int = Field(1, ge=0, le=5)
+    fit: Fit = "regular"
+    gender: Gender = "unisex"
     confidence: float = Field(0.8, ge=0, le=1)
     bbox: Optional[list[float]] = None  # normalized [x, y, w, h] in 0..1
     image_url: Optional[str] = None
@@ -189,12 +209,22 @@ class RecommendRequest(BaseModel):
     adapt_weather: bool = True
     city: str = "Gwalior"
     variant: int = Field(0, ge=0)
+    gender: Optional[StyleGender] = None
+    body_shape: Optional[BodyShape] = None
+    height_cm: Optional[float] = Field(None, ge=150, le=195)
+    waist_in: Optional[float] = Field(None, ge=24, le=42)
+    fit: Optional[Fit] = None
 
 
 class ScoreRequest(BaseModel):
     item_ids: list[str] = Field(..., min_length=1)
     occasion: Optional[Occasion] = None
     city: Optional[str] = None
+    gender: Optional[StyleGender] = None
+    body_shape: Optional[BodyShape] = None
+    height_cm: Optional[float] = Field(None, ge=150, le=195)
+    waist_in: Optional[float] = Field(None, ge=24, le=42)
+    fit: Optional[Fit] = None
 
 
 # --------------------------------------------------------------------------- try-on
@@ -207,8 +237,10 @@ class BodyParams(BaseModel):
 
 class TryOnResult(BaseModel):
     image_url: Optional[str] = None
-    method: Literal["gemini", "composite", "local"]
+    method: Literal["gemini", "pollinations", "composite", "local"]
     message: str
+    stylist_critique: Optional[str] = None
+    debug_reason: Optional[str] = None
 
 
 # --------------------------------------------------------------------------- planner

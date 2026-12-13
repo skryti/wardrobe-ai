@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import { CalendarClock, Home, Layers, ScanLine, Sparkles } from 'lucide-react';
+import { CalendarClock, Home, Layers, ScanLine, ShoppingBag, Sparkles } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { pillSpring } from '../../lib/motion';
@@ -12,6 +12,7 @@ const TABS: { id: ViewId; label: string; icon: LucideIcon }[] = [
   { id: 'upload', label: 'Scan', icon: ScanLine },
   { id: 'wardrobe', label: 'Wardrobe', icon: Layers },
   { id: 'studio', label: 'Studio', icon: Sparkles },
+  { id: 'shopping', label: 'Buy Check', icon: ShoppingBag },
   { id: 'planner', label: 'Planner', icon: CalendarClock },
 ];
 

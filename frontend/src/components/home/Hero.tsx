@@ -71,7 +71,7 @@ export default function Hero() {
           className="mt-8 inline-flex items-center gap-2 rounded-full border border-sage-100 bg-sage-50 px-3.5 py-2 text-xs font-medium text-sage-700"
         >
           <ShieldCheck size={16} strokeWidth={1.75} />
-          Privacy-First: Your photos stay local or use built-in avatars
+          Privacy-First: Your photos stay local or use studio models
         </motion.div>
       </div>
 

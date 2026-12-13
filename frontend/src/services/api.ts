@@ -156,6 +156,8 @@ function localCreate(items: NewWardrobeItem[]): WardrobeItem[] {
   const now = new Date().toISOString();
   const created: WardrobeItem[] = items.map((n) => ({
     ...n,
+    fit: n.fit ?? 'regular',
+    gender: n.gender ?? 'unisex',
     id: uid('itm'),
     status: n.status ?? 'Clean',
     wear_count: n.wear_count ?? 0,
@@ -216,13 +218,14 @@ function offlineStatus(): SystemStatus {
       e('GET', '/api/health', 'Service health and configuration'),
       e('GET', '/api/wardrobe', 'List and search wardrobe items'),
       e('POST', '/api/wardrobe', 'Create a wardrobe item'),
-      e('POST', '/api/scan', 'Multi-item clothing scanner'),
+      e('POST', '/api/scan', 'Single-item AI clothing scanner'),
+      e('POST', '/api/scan-full-outfit', 'Full-body outfit piece detector'),
       e('POST', '/api/recommend', 'AI outfit generator'),
       e('POST', '/api/score', 'Rate an outfit'),
-      e('POST', '/api/tryon', 'Render a try-on look preview'),
+      e('POST', '/api/try-on', 'Photorealistic Gemini virtual try-on'),
       e('GET', '/api/weather', 'Current weather for a city'),
       e('POST', '/api/plan/trip', 'Trip and event packing capsule'),
-      e('POST', '/api/shop/analyze', 'Duplicate and compatibility check'),
+      e('POST', '/api/shopping-helper', 'Duplicate and compatibility check'),
     ],
     mcp: {
       server: 'wardrobe_mcp_server.py',
@@ -334,6 +337,9 @@ export const api = {
         const form = new FormData();
         const blob = await downscaleImage(file, 1024).catch(() => file);
         form.append('file', blob, file.name);
+        if (mode === 'outfit') {
+          return request<ScanResult>('/api/scan-full-outfit', { method: 'POST', form, timeout: TIMEOUT.ai });
+        }
         form.append('mode', mode);
         return request<ScanResult>('/api/scan', { method: 'POST', form, timeout: TIMEOUT.ai });
       },
@@ -356,10 +362,16 @@ export const api = {
       () => request<OutfitRating>('/api/score', { method: 'POST', json: req, timeout: TIMEOUT.ai }),
       async () => {
         const all = itemsForEngine();
+        const genderPool = req.gender ? all.filter((i) => i.gender === req.gender || i.gender === 'unisex') : all;
         const byId = new Map(all.map((i) => [i.id, i]));
         const selected = req.item_ids.map((id) => byId.get(id)).filter((x): x is WardrobeItem => !!x);
         const weather = req.city ? await getWeatherImpl(req.city) : null;
-        return localScore(selected, req.occasion ?? null, weather, all);
+        return localScore(selected, req.occasion ?? null, weather, genderPool.length ? genderPool : all, {
+          bodyShape: req.body_shape,
+          heightCm: req.height_cm,
+          waistIn: req.waist_in,
+          fit: req.fit,
+        });
       },
     );
   },
@@ -369,16 +381,29 @@ export const api = {
       async () => {
         const form = new FormData();
         form.append('item_ids', JSON.stringify(req.item_ids));
-        form.append('model_kind', req.model_kind);
-        form.append('model_id', req.model_id);
-        form.append('body', JSON.stringify(req.body));
-        if (req.photo) form.append('photo', req.photo, 'photo.jpg');
-        return request<TryOnResult>('/api/tryon', { method: 'POST', form, timeout: TIMEOUT.tryOn });
+        form.append('fit', req.fit);
+        if (req.body_shape) form.append('body_shape', req.body_shape);
+        if (req.body_label) form.append('body_label', req.body_label);
+        if (req.height_cm != null) form.append('height_cm', String(req.height_cm));
+        if (req.waist_in != null) form.append('waist_in', String(req.waist_in));
+        if (req.model_photo_url) form.append('model_photo_url', req.model_photo_url);
+
+        let photoBlob: Blob | null = req.photo ?? null;
+        if (!photoBlob && req.model_photo_url && req.model_photo_url.startsWith('/')) {
+          try {
+            const resp = await fetch(req.model_photo_url);
+            if (resp.ok) photoBlob = await resp.blob();
+          } catch {
+            // Backend will read from frontend/public directly if browser fetch is skipped.
+          }
+        }
+        if (photoBlob) form.append('photo', photoBlob, 'model.jpg');
+        return request<TryOnResult>('/api/try-on', { method: 'POST', form, timeout: TIMEOUT.ai });
       },
       () => ({
         image_url: null,
         method: 'local' as const,
-        message: 'Backend offline — showing the instant on-device layered preview.',
+        message: 'Backend offline — showing the real model & editorial product lookbook.',
       }),
     );
   },
@@ -396,7 +421,7 @@ export const api = {
         const form = new FormData();
         const blob = await downscaleImage(file, 1024).catch(() => file);
         form.append('file', blob, file.name);
-        return request<ShoppingAnalysis>('/api/shop/analyze', { method: 'POST', form, timeout: TIMEOUT.ai });
+        return request<ShoppingAnalysis>('/api/shopping-helper', { method: 'POST', form, timeout: TIMEOUT.ai });
       },
       async () => {
         const scan = await heuristicScan(file, 'single');

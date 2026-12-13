@@ -1,19 +1,62 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { LayoutGrid, Shirt, Sparkles, UserRound } from 'lucide-react';
-import type { Outfit } from '../../types';
+import { LayoutGrid, Ruler, Shirt, Sparkles, UserRound } from 'lucide-react';
+import type { BodyShape, Fit, Outfit, StyleGender } from '../../types';
+import { FIT_LABELS } from '../../types';
 import { pageMotion } from '../../lib/motion';
 import TryOnPanel from '../tryon/TryOnPanel';
 import FlatLayBoard from './FlatLayBoard';
 import Segmented from './Segmented';
 
-type Tab = 'board' | 'tryon';
+export type PreviewTab = 'tryon' | 'board';
 
 interface Props {
   outfit: Outfit | null;
+  gender: StyleGender;
+  fitOverride: Fit | null;
+  onFitOverride: (fit: Fit | null) => void;
+  bodyShape: BodyShape;
+  onBodyShape: (shape: BodyShape) => void;
+  heightCm: number;
+  onHeightCm: (cm: number) => void;
+  waistIn: number;
+  onWaistIn: (inches: number) => void;
+  tab?: PreviewTab;
+  onTab?: (t: PreviewTab) => void;
+  tryOnTrigger?: number;
   loading: boolean;
   onGenerate: () => void;
   onDiy: () => void;
+}
+
+function proportionNote(outfit: Outfit, fit: Fit, bodyShape: BodyShape, heightCm: number): string {
+  const topType = outfit.top?.type.toLowerCase() ?? '';
+  const bottomType = outfit.bottom?.type.toLowerCase() ?? '';
+  const shapeHint =
+    bodyShape === 'petite' || heightCm < 162
+      ? 'Clean vertical lines and defined waistlines keep your frame elongated.'
+      : bodyShape === 'hourglass'
+        ? 'Waist-balanced layering highlights natural proportions cleanly.'
+        : bodyShape === 'athletic'
+          ? 'Structured shoulders balanced with relaxed bottoms maintain clean movement.'
+          : bodyShape === 'broad'
+            ? 'Open-front vertical layers create an elongated, balanced torso line.'
+            : 'Added fabric texture and layering build visual dimension seamlessly.';
+
+  if (outfit.occasion === 'Ethnic / Festive' && /(kurta|kurti|palazzo)/.test(`${topType} ${bottomType}`)) {
+    return `Traditional proportion: breathable longline drape pairs cleanly with fluid bottoms. ${shapeHint}`;
+  }
+  switch (fit) {
+    case 'fitted':
+      return `Tailored proportion: contoured shoulder seams and waist-hugging line. ${shapeHint}`;
+    case 'oversized':
+      return `Relaxed proportion: dropped shoulders, near-elbow sleeves, and a hip-covering hem. ${shapeHint}`;
+    case 'extra-oversized':
+      return `Boxy street drape: pronounced drop-shoulders and mid-thigh hem create statement volume. ${shapeHint}`;
+    case 'regular':
+    default:
+      return `Mid-size balance: natural shoulder ease and versatile hem length. ${shapeHint}`;
+  }
 }
 
 function EmptyState({ onGenerate, onDiy }: Pick<Props, 'onGenerate' | 'onDiy'>) {
@@ -24,14 +67,14 @@ function EmptyState({ onGenerate, onDiy }: Pick<Props, 'onGenerate' | 'onDiy'>) 
       </span>
       <h3 className="heading-serif mt-5 text-3xl">Nothing on the rail yet</h3>
       <p className="mt-2 max-w-sm text-sm text-muted">
-        Let the stylist compose a look from your clean pieces, or switch to DIY and build one item by item.
+        Let the stylist compose a look from your clean pieces, or switch to Build &amp; Try and pick pieces slot by slot.
       </p>
       <div className="mt-6 flex flex-wrap justify-center gap-3">
         <button type="button" onClick={onGenerate} className="btn-primary">
           <Sparkles size={16} strokeWidth={1.75} /> Generate AI Outfit
         </button>
         <button type="button" onClick={onDiy} className="btn-secondary">
-          DIY Mix &amp; Match
+          Build &amp; Try Look
         </button>
       </div>
     </div>
@@ -59,14 +102,37 @@ function BoardSkeleton() {
   );
 }
 
-export default function PreviewPanel({ outfit, loading, onGenerate, onDiy }: Props) {
-  const [tab, setTab] = useState<Tab>('board');
+export default function PreviewPanel({
+  outfit,
+  gender,
+  fitOverride,
+  onFitOverride,
+  bodyShape,
+  onBodyShape,
+  heightCm,
+  onHeightCm,
+  waistIn,
+  onWaistIn,
+  tab: controlledTab,
+  onTab,
+  tryOnTrigger,
+  loading,
+  onGenerate,
+  onDiy,
+}: Props) {
+  const [localTab, setLocalTab] = useState<PreviewTab>('tryon');
+  const tab = controlledTab ?? localTab;
+  const setTab = onTab ?? setLocalTab;
+
+  const activeFit: Fit = fitOverride ?? outfit?.top?.fit ?? outfit?.outerwear?.fit ?? 'regular';
+  const note = outfit ? proportionNote(outfit, activeFit, bodyShape, heightCm) : '';
+
   return (
     <section className="card p-5 sm:p-6" aria-label="Outfit preview">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="eyebrow">Preview</p>
-          <h2 className="heading-serif mt-1 text-3xl">{tab === 'board' ? 'Flat-lay lookbook' : 'Virtual try-on'}</h2>
+          <h2 className="heading-serif mt-1 text-3xl">{tab === 'tryon' ? 'Model try-on' : 'Styled flat-lay board'}</h2>
         </div>
         <Segmented
           layoutId="studio-preview-tab-pill"
@@ -74,11 +140,21 @@ export default function PreviewPanel({ outfit, loading, onGenerate, onDiy }: Pro
           value={tab}
           onChange={setTab}
           options={[
-            { value: 'board', label: 'Flat-Lay Board', icon: <LayoutGrid size={14} strokeWidth={1.75} /> },
-            { value: 'tryon', label: 'Try-On', icon: <UserRound size={14} strokeWidth={1.75} /> },
+            { value: 'tryon', label: 'Model Try-On', icon: <UserRound size={14} strokeWidth={1.75} /> },
+            { value: 'board', label: 'Styled Flat-Lay Board', icon: <LayoutGrid size={14} strokeWidth={1.75} /> },
           ]}
         />
       </div>
+
+      {outfit && (
+        <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-line bg-ivory/70 px-3.5 py-2.5 text-xs text-ink-soft">
+          <Ruler size={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-accent" />
+          <p className="leading-relaxed">
+            <span className="font-semibold text-ink">{FIT_LABELS[activeFit]} silhouette · </span>
+            {note}
+          </p>
+        </div>
+      )}
 
       <AnimatePresence mode="wait">
         <motion.div key={tab} {...pageMotion}>
@@ -88,10 +164,22 @@ export default function PreviewPanel({ outfit, loading, onGenerate, onDiy }: Pro
             <EmptyState onGenerate={onGenerate} onDiy={onDiy} />
           ) : tab === 'board' ? (
             <div className={loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
-              <FlatLayBoard outfit={outfit} />
+              <FlatLayBoard outfit={outfit} fitNote={note} />
             </div>
           ) : (
-            <TryOnPanel outfit={outfit} />
+            <TryOnPanel
+              outfit={outfit}
+              gender={gender}
+              fitOverride={fitOverride}
+              onFitOverride={onFitOverride}
+              bodyShape={bodyShape}
+              onBodyShape={onBodyShape}
+              heightCm={heightCm}
+              onHeightCm={onHeightCm}
+              waistIn={waistIn}
+              onWaistIn={onWaistIn}
+              tryOnTrigger={tryOnTrigger}
+            />
           )}
         </motion.div>
       </AnimatePresence>

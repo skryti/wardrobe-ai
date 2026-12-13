@@ -29,16 +29,29 @@ export const MOODS: Mood[] = ['Minimal & Clean', 'Streetwear', 'Bold', 'Cozy', '
 export type Formality = 'Casual' | 'Smart Casual' | 'Formal' | 'Athleisure' | 'Festive';
 export const FORMALITIES: Formality[] = ['Casual', 'Smart Casual', 'Formal', 'Athleisure', 'Festive'];
 
+export type Gender = 'women' | 'men' | 'unisex';
+export type StyleGender = 'women' | 'men';
+export const GENDERS: Gender[] = ['women', 'men', 'unisex'];
+
+export type Fit = 'fitted' | 'regular' | 'oversized' | 'extra-oversized';
+export const FITS: Fit[] = ['fitted', 'regular', 'oversized', 'extra-oversized'];
+export const FIT_LABELS: Record<Fit, string> = {
+  fitted: 'Fitted',
+  regular: 'Mid-Size',
+  oversized: 'Oversized',
+  'extra-oversized': 'Extra Oversized',
+};
+
 /** Common garment types per category (free text is allowed, these drive icons & try-on shapes). */
 export const ITEM_TYPES: Record<Category, string[]> = {
-  Tops: ['T-Shirt', 'Shirt', 'Polo', 'Overshirt', 'Sweatshirt', 'Hoodie', 'Sweater', 'Jacket', 'Blazer', 'Kurta', 'Top', 'Dress'],
-  Bottoms: ['Jeans', 'Trousers', 'Chinos', 'Cargo Pants', 'Shorts', 'Joggers', 'Skirt'],
-  Footwear: ['Sneakers', 'Boots', 'Loafers', 'Sandals', 'Heels', 'Formal Shoes'],
-  Accessories: ['Sunglasses', 'Glasses', 'Watch', 'Belt', 'Bag', 'Cap', 'Scarf', 'Jewellery'],
+  Tops: ['T-Shirt', 'Shirt', 'Blouse', 'Knit Top', 'Cami', 'Polo', 'Overshirt', 'Sweatshirt', 'Hoodie', 'Sweater', 'Jacket', 'Blazer', 'Coat', 'Kurta', 'Kurti', 'Top', 'Dress'],
+  Bottoms: ['Jeans', 'Trousers', 'Chinos', 'Cargo Pants', 'Palazzo', 'Skirt', 'Shorts', 'Joggers'],
+  Footwear: ['Sneakers', 'Boots', 'Loafers', 'Heels', 'Juttis', 'Sandals', 'Formal Shoes'],
+  Accessories: ['Watch', 'Tie', 'Necklace', 'Earrings', 'Tote Bag', 'Crossbody Bag', 'Bag', 'Dupatta', 'Sunglasses', 'Glasses', 'Belt', 'Cap', 'Scarf', 'Jewellery'],
 };
 
 /** Tops whose type is one of these are treated as an outer layer (jacket slot) by the stylist. */
-export const OUTERWEAR_TYPES = ['Jacket', 'Blazer', 'Hoodie', 'Overshirt', 'Sweater', 'Sweatshirt'];
+export const OUTERWEAR_TYPES = ['Jacket', 'Blazer', 'Coat', 'Hoodie', 'Overshirt', 'Sweater', 'Sweatshirt'];
 
 export interface WardrobeItem {
   id: string;
@@ -51,6 +64,8 @@ export interface WardrobeItem {
   occasion: Occasion; // primary occasion
   formality: Formality;
   warmth: number; // 0 (accessory / none) .. 5 (heavy layer)
+  fit: Fit;
+  gender: Gender;
   status: ItemStatus;
   wear_count: number;
   image_url: string; // absolute URL, "/uploads/..." path, or data: URL (offline mode)
@@ -58,9 +73,11 @@ export interface WardrobeItem {
   created_at: string; // ISO timestamp
 }
 
-export type NewWardrobeItem = Omit<WardrobeItem, 'id' | 'wear_count' | 'last_worn' | 'created_at' | 'status'> & {
+export type NewWardrobeItem = Omit<WardrobeItem, 'id' | 'wear_count' | 'last_worn' | 'created_at' | 'status' | 'fit' | 'gender'> & {
   status?: ItemStatus;
   wear_count?: number;
+  fit?: Fit;
+  gender?: Gender;
 };
 
 export type ItemUpdate = Partial<Omit<WardrobeItem, 'id' | 'created_at'>>;
@@ -102,6 +119,8 @@ export interface DetectedItem {
   season: Season;
   occasion: Occasion;
   warmth: number;
+  fit: Fit;
+  gender: Gender;
   confidence: number; // 0..1
   bbox: [number, number, number, number] | null; // normalized [x, y, w, h] in 0..1
   image_url: string | null; // cropped thumbnail of this item (or the full photo)
@@ -156,15 +175,33 @@ export interface RecommendRequest {
   adapt_weather: boolean;
   city: string;
   variant?: number; // bump to get a different suggestion (part of the cache key)
+  gender?: StyleGender;
+  body_shape?: BodyShape;
+  height_cm?: number;
+  waist_in?: number;
+  fit?: Fit;
 }
 
 export interface ScoreRequest {
   item_ids: string[];
   occasion?: Occasion;
   city?: string;
+  gender?: StyleGender;
+  body_shape?: BodyShape;
+  height_cm?: number;
+  waist_in?: number;
+  fit?: Fit;
 }
 
-export type BodyShape = 'rectangle' | 'inverted-triangle' | 'pear' | 'hourglass';
+export type BodyShape =
+  | 'petite'
+  | 'slim'
+  | 'athletic'
+  | 'hourglass'
+  | 'broad'
+  | 'rectangle'
+  | 'inverted-triangle'
+  | 'pear';
 
 export interface BodyParams {
   shape: BodyShape;
@@ -173,20 +210,23 @@ export interface BodyParams {
   skin_tone: string; // hex
 }
 
-export type TryOnModelKind = 'avatar' | 'studio' | 'custom' | 'photo';
-
 export interface TryOnRequest {
   item_ids: string[];
-  model_kind: TryOnModelKind;
-  model_id: string; // avatar/studio id, "custom", or "photo"
-  body: BodyParams;
-  photo?: File | Blob | null; // only when the user opted in to personal photo mode
+  fit: Fit;
+  body_shape?: BodyShape;
+  body_label?: string;
+  height_cm?: number;
+  waist_in?: number;
+  model_photo_url?: string;
+  photo?: File | Blob | null;
 }
 
 export interface TryOnResult {
-  image_url: string | null; // rendered/composited preview; null => caller shows the local layered preview
-  method: 'gemini' | 'composite' | 'local';
+  image_url: string | null; // generated photorealistic try-on photo; null => show real model + product lookbook
+  method: 'gemini' | 'pollinations' | 'composite' | 'local';
   message: string;
+  stylist_critique?: string | null;
+  debug_reason?: string | null;
 }
 
 export interface TripRequest {
@@ -266,7 +306,7 @@ export interface SystemStatus {
   db: { path: string; items: number };
 }
 
-export type ViewId = 'home' | 'upload' | 'wardrobe' | 'studio' | 'planner';
+export type ViewId = 'home' | 'upload' | 'wardrobe' | 'studio' | 'planner' | 'shopping';
 
 export type ToastKind = 'success' | 'info' | 'error';
 

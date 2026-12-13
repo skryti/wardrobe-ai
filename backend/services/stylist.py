@@ -52,37 +52,49 @@ OCCASION_TARGET = {
 
 _OUTER = {t.lower() for t in OUTERWEAR_TYPES}
 _FESTIVE_WORDS = (
-    "kurta", "sherwani", "nehru", "bandhgala", "mojari", "jutti", "kolhapuri", "dhoti",
-    "churidar", "pyjama", "dupatta", "saree", "lehenga", "angarkha", "stole",
+    "kurta", "kurti", "sherwani", "nehru", "bandhgala", "mojari", "jutti", "juttis", "kolhapuri", "dhoti",
+    "churidar", "pyjama", "palazzo", "dupatta", "banarasi", "chanderi", "anarkali", "saree", "lehenga",
+    "angarkha", "stole", "ethnic", "traditional",
 )
 
 _FORMAL_PREFS = {
-    "shirt": 1.6, "blazer": 1.4, "trousers": 1.9, "boots": 0.9, "loafers": 1.9, "oxfords": 2.0,
-    "derby": 2.0, "watch": 1.4, "belt": 1.4, "chinos": 0.3, "polo": -0.3, "sweater": 0.2,
-    "bag": -0.2, "sneakers": -1.3, "t-shirt": -2.4, "hoodie": -4.0, "sweatshirt": -2.6,
-    "jeans": -1.9, "joggers": -3.0, "cargo": -3.0, "shorts": -4.0, "jacket": -0.8,
+    "shirt": 1.6, "blouse": 1.4, "blazer": 1.4, "coat": 1.4, "tie": 1.6, "trousers": 1.9, "boots": 0.9, "loafers": 1.9, "oxfords": 2.0,
+    "derby": 2.0, "heels": 1.4, "watch": 1.4, "belt": 1.4, "necklace": 0.6, "earrings": 0.8, "tote bag": 0.8,
+    "chinos": 0.3, "polo": -0.3, "sweater": 0.2, "knit top": 0.4, "skirt": 1.0,
+    "bag": -0.2, "crossbody bag": -0.3, "sneakers": -1.3, "t-shirt": -2.4, "cami": -1.8, "hoodie": -4.0, "sweatshirt": -2.6,
+    "jeans": -1.9, "joggers": -3.0, "cargo": -3.0, "cargo pants": -3.0, "shorts": -4.0, "jacket": -0.8,
     "overshirt": -1.0, "sunglasses": -1.2, "cap": -3.0, "sandals": -3.0,
+}
+_ETHNIC_PREFS = {
+    "kurta": 3.8, "kurti": 3.8, "palazzo": 3.4, "dupatta": 3.2, "juttis": 3.4, "earrings": 1.6, "necklace": 1.0,
+    "chinos": 0.4, "loafers": 0.8, "heels": 0.8, "watch": 0.6,
+    "shirt": -2.6, "t-shirt": -3.4, "blouse": -1.8, "cami": -2.2, "hoodie": -4.0, "sweatshirt": -3.5,
+    "jeans": -2.4, "cargo": -3.5, "cargo pants": -3.5, "joggers": -3.5, "sneakers": -2.6, "crossbody bag": -1.4,
 }
 TYPE_PREFS: dict[str, dict[str, float]] = {
     "Formal / Presentation": _FORMAL_PREFS,
-    "Ethnic / Festive": _FORMAL_PREFS,
+    "Ethnic / Festive": _ETHNIC_PREFS,
     "College / Everyday": {
-        "t-shirt": 1.2, "hoodie": 0.8, "sweatshirt": 0.8, "jeans": 1.6, "sneakers": 1.6, "bag": 1.6,
-        "sunglasses": 0.4, "overshirt": 0.5, "chinos": 0.2, "trousers": -0.8, "blazer": -1.5,
-        "boots": -0.2, "watch": 0.3, "jacket": 0.3, "loafers": -0.8, "cargo": 0.6, "joggers": 0.5,
-        "shorts": 0.5, "cap": 0.4,
+        "t-shirt": 1.3, "knit top": 1.1, "hoodie": 0.8, "sweatshirt": 0.8, "jeans": 1.6, "sneakers": 1.6,
+        "bag": 1.4, "crossbody bag": 1.5, "tote bag": 0.9, "cargo pants": 1.1,
+        "sunglasses": 0.4, "overshirt": 0.5, "chinos": 0.4, "trousers": -0.5, "blazer": -1.5, "skirt": 0.4,
+        "boots": -0.2, "watch": 0.3, "jacket": 0.3, "loafers": -0.6, "cargo": 0.8, "joggers": 0.5,
+        "shorts": 0.5, "cap": 0.4, "kurti": -1.2, "kurta": -1.8, "palazzo": -1.2, "juttis": -1.4, "dupatta": -2.0,
     },
     "Smart Casual": {
-        "shirt": 1.3, "chinos": 1.6, "jeans": 0.6, "boots": 1.2, "loafers": 1.2, "sneakers": 0.3,
+        "shirt": 1.3, "blouse": 1.5, "knit top": 1.1, "skirt": 1.4, "chinos": 1.6, "jeans": 0.7,
+        "boots": 1.2, "loafers": 1.2, "heels": 1.0, "sneakers": 0.4, "tote bag": 0.9,
         "t-shirt": -0.2, "polo": 1.0, "blazer": 1.0, "jacket": 0.7, "overshirt": 0.8, "sweater": 0.8,
-        "watch": 1.0, "belt": 1.1, "sunglasses": 0.7, "bag": 0.2, "hoodie": -1.6, "sweatshirt": -0.8,
-        "joggers": -2.2, "shorts": -2.0, "trousers": 0.7, "cargo": -0.8,
+        "watch": 1.0, "belt": 1.1, "necklace": 0.9, "earrings": 0.7, "sunglasses": 0.7, "bag": 0.2, "hoodie": -1.6, "sweatshirt": -0.8,
+        "joggers": -2.2, "shorts": -2.0, "trousers": 0.9, "cargo": -0.8, "cargo pants": -0.8,
+        "kurta": -2.0, "kurti": -1.4, "palazzo": -1.4, "dupatta": -2.2, "juttis": -1.4,
     },
     "Party / Night Out": {
-        "jacket": 1.5, "blazer": 1.2, "shirt": 0.9, "t-shirt": 0.3, "jeans": 1.2, "trousers": 0.8,
-        "chinos": 0.4, "boots": 1.4, "sneakers": 0.2, "loafers": 0.5, "sunglasses": 0.9, "watch": 0.9,
-        "belt": 0.7, "bag": -0.8, "hoodie": -1.2, "sweatshirt": -1.4, "joggers": -2.0, "shorts": -1.5,
-        "overshirt": -0.2,
+        "jacket": 1.5, "blazer": 1.2, "cami": 1.7, "blouse": 1.1, "shirt": 0.9, "t-shirt": 0.3, "jeans": 1.3, "trousers": 1.0,
+        "skirt": 1.2, "chinos": 0.4, "boots": 1.4, "heels": 1.6, "sneakers": 0.2, "loafers": 0.6,
+        "necklace": 1.4, "earrings": 1.2, "sunglasses": 0.9, "watch": 0.9, "belt": 0.7, "bag": -0.6,
+        "hoodie": -1.2, "sweatshirt": -1.4, "joggers": -2.0, "shorts": -1.5, "overshirt": -0.2,
+        "kurta": -1.8, "kurti": -1.5, "palazzo": -1.4, "dupatta": -2.0,
     },
 }
 
@@ -125,8 +137,13 @@ _OCCASION_RATIONALE = {
 
 
 # --------------------------------------------------------------------------- small helpers
-def _clean(items: list[WardrobeItem]) -> list[WardrobeItem]:
-    return [i for i in items if i.status == "Clean"]
+def _clean(items: list[WardrobeItem], gender: Optional[str] = None) -> list[WardrobeItem]:
+    pool = [i for i in items if i.status == "Clean"]
+    if gender in ("women", "men"):
+        gender_pool = [i for i in pool if i.gender in (gender, "unisex")]
+        if gender_pool:
+            return gender_pool
+    return pool
 
 
 def _is_outer(item: WardrobeItem) -> bool:
@@ -282,10 +299,12 @@ def _weather_fit(selected: list[WardrobeItem], weather: Optional[Weather]) -> fl
         bottoms = [i for i in selected if i.category == "Bottoms"]
         if any(_ttype(f) == "boots" for f in foot):
             fit += 0.6
-        elif any(_color_info(f.color_hex)[2] > 0.75 for f in foot):
-            fit -= 0.9
+        elif any("suede" in f.name.lower() or _color_info(f.color_hex)[2] > 0.75 for f in foot):
+            fit -= 1.2
         if any(_color_info(b.color_hex)[2] < 0.35 for b in bottoms):
             fit += 0.4
+        elif any(_color_info(b.color_hex)[2] > 0.72 for b in bottoms):
+            fit -= 0.7
         if any(_ttype(i) == "sunglasses" for i in selected):
             fit -= 0.4
     return round(_clamp(fit, 3.0, 10.0), 1)
@@ -295,8 +314,13 @@ def _weather_fit(selected: list[WardrobeItem], weather: Optional[Weather]) -> fl
 def _type_pref(item: WardrobeItem, occasion: str) -> float:
     prefs = TYPE_PREFS.get(occasion, {})
     bonus = prefs.get(_ttype(item), 0.0)
-    if occasion == "Ethnic / Festive" and _is_festive(item):
-        bonus += 4.5
+    if occasion == "Ethnic / Festive":
+        if _is_festive(item):
+            bonus += 6.5
+        elif item.category != "Accessories":
+            bonus -= 3.5
+    elif _is_festive(item):
+        bonus -= 4.0
     return bonus
 
 
@@ -371,9 +395,12 @@ def _item_score(item: WardrobeItem, occasion: str, mood: str, weather: Optional[
         if weather.is_rainy:
             l = _color_info(item.color_hex)[2]
             if item.category == "Footwear":
-                s += 3.0 if _ttype(item) == "boots" else (-1.5 if l > 0.75 else 0.0)
-            elif item.category == "Bottoms" and l < 0.35:
-                s += 0.6
+                if "suede" in item.name.lower():
+                    s -= 2.4
+                else:
+                    s += 3.0 if _ttype(item) == "boots" else (-1.5 if l > 0.75 else 0.0)
+            elif item.category == "Bottoms":
+                s += 0.6 if l < 0.35 else (-1.0 if l > 0.72 else 0.0)
             if _ttype(item) == "sunglasses":
                 s -= 1.6
         elif weather.icon == "clear" and t >= 22 and _ttype(item) == "sunglasses":
@@ -468,6 +495,17 @@ def _select(
     bottoms = [i for i in clean if i.category == "Bottoms"]
     shoes = [i for i in clean if i.category == "Footwear"]
     accessories = [i for i in clean if i.category == "Accessories"]
+
+    if occasion == "Ethnic / Festive" and festive_available:
+        festive_tops = [i for i in base_tops if _is_festive(i)]
+        if festive_tops:
+            base_tops = festive_tops
+        festive_bottoms = [i for i in bottoms if _is_festive(i)]
+        if festive_bottoms:
+            bottoms = festive_bottoms
+        festive_shoes = [i for i in shoes if _is_festive(i)]
+        if festive_shoes:
+            shoes = festive_shoes
 
     allow_none, hot, outer_bias = _outer_policy(weather, occasion, mood)
     outer_opts: list[Optional[WardrobeItem]] = list(ranked(outers, 3))
@@ -725,7 +763,7 @@ def _title(occasion: str, mood: str, weather: Optional[Weather], variant: int) -
 
 
 def recommend_outfit(items: list[WardrobeItem], req: RecommendRequest, weather: Optional[Weather]) -> Outfit:
-    clean = _clean(items)
+    clean = _clean(items, req.gender)
     occasion, mood = req.occasion, req.mood
     top, outer, bottom, shoe, accs = _select(clean, occasion, mood, weather, req.variant)
     chosen = [p for p in (top, outer, bottom, shoe, *accs) if p is not None]
@@ -1039,50 +1077,80 @@ _TYPE_DEFAULTS: dict[str, tuple[str, str, str, str, int]] = {
     "Sweater": ("Tops", "Smart Casual", "Winter", "Smart Casual", 3),
     "Overshirt": ("Tops", "Casual", "Spring/Autumn", "College / Everyday", 3),
     "Jacket": ("Tops", "Smart Casual", "Winter", "Party / Night Out", 3),
+    "Coat": ("Tops", "Formal", "Winter", "Formal / Presentation", 4),
     "Blazer": ("Tops", "Formal", "All-Season", "Formal / Presentation", 2),
+    "Blouse": ("Tops", "Smart Casual", "All-Season", "Smart Casual", 1),
+    "Knit Top": ("Tops", "Casual", "All-Season", "College / Everyday", 2),
+    "Cami": ("Tops", "Smart Casual", "Summer", "Party / Night Out", 0),
     "Kurta": ("Tops", "Festive", "All-Season", "Ethnic / Festive", 1),
+    "Kurti": ("Tops", "Festive", "All-Season", "Ethnic / Festive", 1),
     "Jeans": ("Bottoms", "Casual", "All-Season", "College / Everyday", 2),
     "Trousers": ("Bottoms", "Formal", "All-Season", "Formal / Presentation", 2),
     "Chinos": ("Bottoms", "Smart Casual", "All-Season", "Smart Casual", 2),
+    "Palazzo": ("Bottoms", "Festive", "All-Season", "Ethnic / Festive", 1),
+    "Skirt": ("Bottoms", "Smart Casual", "All-Season", "Smart Casual", 1),
     "Joggers": ("Bottoms", "Athleisure", "All-Season", "College / Everyday", 2),
     "Cargo Pants": ("Bottoms", "Casual", "All-Season", "College / Everyday", 2),
     "Shorts": ("Bottoms", "Casual", "Summer", "College / Everyday", 0),
     "Sneakers": ("Footwear", "Casual", "All-Season", "College / Everyday", 1),
     "Boots": ("Footwear", "Smart Casual", "Winter", "Smart Casual", 3),
     "Loafers": ("Footwear", "Smart Casual", "All-Season", "Smart Casual", 1),
+    "Heels": ("Footwear", "Smart Casual", "Summer", "Party / Night Out", 0),
+    "Juttis": ("Footwear", "Festive", "All-Season", "Ethnic / Festive", 1),
     "Sandals": ("Footwear", "Casual", "Summer", "College / Everyday", 0),
     "Sunglasses": ("Accessories", "Casual", "Summer", "Smart Casual", 0),
     "Watch": ("Accessories", "Smart Casual", "All-Season", "Smart Casual", 0),
+    "Tie": ("Accessories", "Formal", "All-Season", "Formal / Presentation", 0),
     "Belt": ("Accessories", "Smart Casual", "All-Season", "Formal / Presentation", 0),
     "Bag": ("Accessories", "Casual", "All-Season", "College / Everyday", 0),
+    "Tote Bag": ("Accessories", "Smart Casual", "All-Season", "Formal / Presentation", 0),
+    "Crossbody Bag": ("Accessories", "Casual", "All-Season", "College / Everyday", 0),
+    "Necklace": ("Accessories", "Smart Casual", "All-Season", "Party / Night Out", 0),
+    "Earrings": ("Accessories", "Festive", "All-Season", "Ethnic / Festive", 0),
+    "Dupatta": ("Accessories", "Festive", "All-Season", "Ethnic / Festive", 1),
     "Cap": ("Accessories", "Casual", "Summer", "College / Everyday", 0),
 }
 # Priority-ordered keyword patterns (first match wins within a category filter).
 _KEYWORDS: list[tuple[str, str]] = [
     (r"suit|blazer|tuxedo", "Blazer"),
-    (r"jacket|bomber|coat|parka|windcheater|puffer", "Jacket"),
+    (r"trench|overcoat|\bcoat\b", "Coat"),
+    (r"jacket|bomber|parka|windcheater|puffer", "Jacket"),
     (r"hoodie|hoody", "Hoodie"),
     (r"sweatshirt", "Sweatshirt"),
+    (r"knit top|ribbed", "Knit Top"),
     (r"sweater|jumper|cardigan|knit|pullover", "Sweater"),
     (r"overshirt|flannel", "Overshirt"),
+    (r"kurti", "Kurti"),
     (r"kurta|sherwani", "Kurta"),
+    (r"blouse|wrap top", "Blouse"),
+    (r"cami|camisole", "Cami"),
     (r"polo", "Polo"),
     (r"\btee\b|\btees\b|tshirt|t-shirt|graphic", "T-Shirt"),
     (r"shirt|oxford|chambray|button", "Shirt"),
+    (r"palazzo", "Palazzo"),
+    (r"skirt", "Skirt"),
     (r"jeans|denim", "Jeans"),
     (r"joggers|sweatpants|trackpants|track pants", "Joggers"),
     (r"chino", "Chinos"),
     (r"cargo", "Cargo Pants"),
     (r"trouser|pants|slacks", "Trousers"),
     (r"shorts", "Shorts"),
+    (r"jutti", "Juttis"),
+    (r"heel", "Heels"),
     (r"sneaker|trainer|running|shoes?\b", "Sneakers"),
     (r"boot", "Boots"),
     (r"loafer", "Loafers"),
     (r"sandal|slides|flip", "Sandals"),
     (r"sunglass|shades|glasses", "Sunglasses"),
     (r"watch", "Watch"),
+    (r"necklace|chain|pendant", "Necklace"),
+    (r"earring|stud", "Earrings"),
+    (r"dupatta|stole", "Dupatta"),
+    (r"\btie\b|necktie", "Tie"),
     (r"belt", "Belt"),
-    (r"backpack|bag|tote|satchel", "Bag"),
+    (r"tote", "Tote Bag"),
+    (r"crossbody|sling", "Crossbody Bag"),
+    (r"backpack|bag|satchel", "Bag"),
     (r"\bcap\b|beanie|\bhat\b", "Cap"),
 ]
 _COLOR_WORDS = {
@@ -1266,6 +1334,20 @@ def _item_name(color: str, typ: str, text: str) -> str:
     return f"{color} {prefix}{noun}".strip()
 
 
+def _hint_fit(text: str, typ: str) -> str:
+    if any(w in text for w in ("extra oversized", "extra-oversized", "baggy", "super boxy", "mega")):
+        return "extra-oversized"
+    if any(w in text for w in ("oversized", "relaxed", "wide leg", "wide-leg", "drop shoulder", "palazzo", "cargo")):
+        return "oversized"
+    if any(w in text for w in ("fitted", "slim", "skinny", "tailored", "ribbed", "wrap", "cami")):
+        return "fitted"
+    if typ in ("Cami", "Blouse", "Knit Top"):
+        return "fitted"
+    if typ in ("Palazzo", "Cargo Pants"):
+        return "oversized"
+    return "regular"
+
+
 def _make_detected(typ: str, hex_color: str, text: str, bbox: Optional[list[float]], confidence: float, color_name: Optional[str] = None) -> DetectedItem:
     category, formality, season, occasion, warmth = _TYPE_DEFAULTS[typ]
     name_color = color_name or nearest_color_name(hex_color)
@@ -1280,6 +1362,7 @@ def _make_detected(typ: str, hex_color: str, text: str, bbox: Optional[list[floa
         season=season,  # type: ignore[arg-type]
         occasion=occasion,  # type: ignore[arg-type]
         warmth=warmth,
+        fit=_hint_fit(text, typ),  # type: ignore[arg-type]
         confidence=confidence,
         bbox=bbox,
     )

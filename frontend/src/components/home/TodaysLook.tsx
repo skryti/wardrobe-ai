@@ -16,7 +16,8 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { api } from '../../services/api';
-import type { Outfit, Weather, WeatherIcon, WardrobeItem } from '../../types';
+import type { Outfit, StyleGender, Weather, WeatherIcon, WardrobeItem } from '../../types';
+import { STORAGE_KEYS } from '../../lib/config';
 import ItemImage from '../common/ItemImage';
 import { cn, needsBorder } from '../../lib/utils';
 
@@ -112,8 +113,14 @@ export default function TodaysLook() {
     setLoading(true);
     setFailed(false);
     setWorn(false);
+    let gender: StyleGender = 'women';
+    try {
+      if (window.localStorage.getItem(STORAGE_KEYS.gender) === 'men') gender = 'men';
+    } catch {
+      /* ignore */
+    }
     api
-      .recommend({ occasion: 'College / Everyday', mood: 'Minimal & Clean', adapt_weather: true, city, variant })
+      .recommend({ occasion: 'College / Everyday', mood: 'Minimal & Clean', adapt_weather: true, city, variant, gender })
       .then((o) => {
         if (!cancelled) setOutfit(o);
       })

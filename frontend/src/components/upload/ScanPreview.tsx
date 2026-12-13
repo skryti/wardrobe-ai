@@ -31,6 +31,7 @@ export default function ScanPreview({
   className,
 }: ScanPreviewProps) {
   const [step, setStep] = useState(0);
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
 
   useEffect(() => {
     if (!scanning) return;
@@ -41,7 +42,19 @@ export default function ScanPreview({
 
   return (
     <div className={cn('relative mx-auto w-fit max-w-full overflow-hidden rounded-2xl border border-line bg-ivory shadow-soft', className)}>
-      <img src={src} alt="Your uploaded photo" className="block max-h-[68vh] w-auto max-w-full" draggable={false} />
+      {brokenSrc === src ? (
+        <div className="flex min-h-[260px] min-w-[260px] items-center justify-center p-6 text-xs text-muted">
+          Could not preview uploaded photo
+        </div>
+      ) : (
+        <img
+          src={src}
+          alt="Your uploaded photo"
+          onError={() => setBrokenSrc(src)}
+          className="block max-h-[68vh] w-auto max-w-full"
+          draggable={false}
+        />
+      )}
 
       <AnimatePresence>
         {scanning && (

@@ -98,6 +98,8 @@ export default function UploadView() {
       season: 'All-Season',
       occasion: 'College / Everyday',
       warmth: 1,
+      fit: 'regular',
+      gender: 'unisex',
       confidence: 1,
       bbox: null,
       image_url: null,
@@ -123,6 +125,8 @@ export default function UploadView() {
           occasion: i.occasion,
           formality: i.formality,
           warmth: i.warmth,
+          fit: i.fit,
+          gender: i.gender,
           image_url: i.image_url ?? result.image_url ?? '',
         })),
       );

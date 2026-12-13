@@ -1,3 +1,4 @@
+import { KeyRound, X } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, PresenceContext, motion } from 'framer-motion';
 import { pageMotion } from './lib/motion';
@@ -9,6 +10,7 @@ import SystemStatusModal from './components/layout/SystemStatusModal';
 import Toaster from './components/layout/Toaster';
 import HomeView from './views/HomeView';
 import PlannerView from './views/PlannerView';
+import ShoppingView from './views/ShoppingView';
 import StudioView from './views/StudioView';
 import UploadView from './views/UploadView';
 import WardrobeView from './views/WardrobeView';
@@ -20,13 +22,16 @@ const VIEWS: Record<ViewId, () => JSX.Element> = {
   wardrobe: WardrobeView,
   studio: StudioView,
   planner: PlannerView,
+  shopping: ShoppingView,
 };
 
 export default function App() {
-  const { view } = useApp();
+  const { view, status } = useApp();
   const [statusOpen, setStatusOpen] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
   const closeStatus = useCallback(() => setStatusOpen(false), []);
   const openStatus = useCallback(() => setStatusOpen(true), []);
+  const missingGeminiKey = Boolean(status?.online && !status.gemini_configured && !bannerDismissed);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -43,6 +48,38 @@ export default function App() {
         Skip to content
       </a>
       <Navbar />
+      {missingGeminiKey && (
+        <div className="border-b border-amber-200 bg-amber-50/90">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2 text-xs text-amber-900 sm:px-6 lg:px-8">
+            <div className="flex items-center gap-2">
+              <KeyRound size={14} className="shrink-0 text-amber-700" aria-hidden />
+              <span>
+                <strong>Gemini API key not configured:</strong> add{' '}
+                <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">GEMINI_API_KEY</code> to{' '}
+                <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">backend/.env</code> to enable AI
+                vision scanning, photorealistic try-on, and Gemini styling advice.
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={openStatus}
+                className="font-semibold text-amber-950 underline underline-offset-2 hover:text-amber-700"
+              >
+                Status
+              </button>
+              <button
+                type="button"
+                onClick={() => setBannerDismissed(true)}
+                aria-label="Dismiss API key notice"
+                className="rounded p-0.5 text-amber-800 hover:bg-amber-100"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <main id="main" className="flex-1">
         <AnimatePresence mode="wait">
           <motion.div key={view} {...pageMotion}>

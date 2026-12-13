@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 import config
 from models import (
     CATEGORIES,
+    FITS,
     FORMALITIES,
     OCCASIONS,
     SEASONS,
@@ -82,6 +83,7 @@ class ScanItemSchema(BaseModel):
     season: str = Field(description="One of: All-Season, Summer, Winter, Monsoon, Spring/Autumn")
     occasion: str = Field(description="One of: College / Everyday, Smart Casual, Party / Night Out, Formal / Presentation, Ethnic / Festive")
     warmth: int = Field(description="0 (very light) to 5 (very warm)")
+    fit: str = Field(description="Garment fit/silhouette: one of fitted, regular, oversized, extra-oversized")
     confidence: float = Field(description="0.0 to 1.0")
     box_2d: list[int] = Field(description="Bounding box [ymin, xmin, ymax, xmax] scaled 0-1000")
 
@@ -272,6 +274,12 @@ _OCCASION_SYNONYMS = {
 }
 _SEASON_SYNONYMS = {"all": "All-Season", "summer": "Summer", "winter": "Winter", "monsoon": "Monsoon", "rain": "Monsoon", "spring": "Spring/Autumn", "autumn": "Spring/Autumn", "fall": "Spring/Autumn"}
 _FORMALITY_SYNONYMS = {"informal": "Casual", "business formal": "Formal", "formal": "Formal", "athlet": "Athleisure", "sport": "Athleisure", "smart": "Smart Casual", "business": "Smart Casual", "festive": "Festive", "ethnic": "Festive", "casual": "Casual"}
+_FIT_SYNONYMS = {
+    "extra-oversized": "extra-oversized", "extra oversized": "extra-oversized", "baggy": "extra-oversized", "super boxy": "extra-oversized",
+    "oversized": "oversized", "relaxed": "oversized", "loose": "oversized", "boxy": "oversized", "wide": "oversized", "drop": "oversized",
+    "fitted": "fitted", "slim": "fitted", "skinny": "fitted", "tailored": "fitted", "bodycon": "fitted", "tight": "fitted",
+    "regular": "regular", "mid-size": "regular", "midsize": "regular", "classic": "regular", "standard": "regular",
+}
 
 
 def _hex_or(value: str, fallback_name: str) -> str:
@@ -312,19 +320,20 @@ def _to_detected(s: ScanItemSchema, with_bbox: bool = True) -> DetectedItem:
         season=_coerce(s.season, SEASONS, "All-Season", _SEASON_SYNONYMS),  # type: ignore[arg-type]
         occasion=_coerce(s.occasion, OCCASIONS, "College / Everyday", _OCCASION_SYNONYMS),  # type: ignore[arg-type]
         warmth=max(0, min(5, int(s.warmth))),
+        fit=_coerce(getattr(s, "fit", "regular"), FITS, "regular", _FIT_SYNONYMS),  # type: ignore[arg-type]
         confidence=max(0.0, min(1.0, float(s.confidence))),
         bbox=_bbox_from_box2d(s.box_2d) if with_bbox else None,
     )
 
 
 def _items_digest(items: list[WardrobeItem]) -> str:
-    raw = "|".join(f"{i.id}:{i.name}:{i.color_hex}:{i.status}:{i.formality}:{i.warmth}" for i in sorted(items, key=lambda x: x.id))
+    raw = "|".join(f"{i.id}:{i.name}:{i.color_hex}:{i.status}:{i.formality}:{i.warmth}:{i.fit}:{i.gender}" for i in sorted(items, key=lambda x: x.id))
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
 def _closet_lines(items: list[WardrobeItem]) -> str:
     return "\n".join(
-        f"- id={i.id} | {i.name} | {i.category}/{i.type} | color={i.color} {i.color_hex} | formality={i.formality} | warmth={i.warmth} | best for={i.occasion} | season={i.season}"
+        f"- id={i.id} | {i.name} | {i.category}/{i.type} | color={i.color} {i.color_hex} | fit={i.fit} | gender={i.gender} | formality={i.formality} | warmth={i.warmth} | best for={i.occasion} | season={i.season}"
         for i in items
     )
 
@@ -335,6 +344,17 @@ def _weather_line(w: Optional[Weather]) -> str:
     return f"Weather in {w.city}: {w.temp_c:.0f}C (feels {w.feels_like_c:.0f}C), {w.description}, {'raining' if w.is_rainy else 'dry'}."
 
 
+def _body_line(body_shape: Optional[str], height_cm: Optional[float], waist_in: Optional[float], fit: Optional[str]) -> str:
+    bits: list[str] = []
+    if body_shape:
+        bits.append(f"body shape={body_shape}")
+    if height_cm is not None:
+        bits.append(f"height={height_cm:.0f} cm")
+    if waist_in is not None:
+        bits.append(f"waist={waist_in:.0f} in ({waist_in * 2.54:.0f} cm)")
+    if fit:
+        bits.append(f"preferred garment fit={fit}")
+    return ("User measurements & fit: " + ", ".join(bits) + ".") if bits else ""
 def _one_sentence(text: str, fallback: str) -> str:
     cleaned = " ".join((text or "").split())
     if not cleaned:
@@ -346,20 +366,21 @@ def _one_sentence(text: str, fallback: str) -> str:
     return first if first[-1] in ".!?" else first + "."
 
 
-# --------------------------------------------------------------------------- scan
 _SCAN_PROMPT = """You are the vision engine of a digital wardrobe app. Look at the photo and catalogue clothing for the user's closet.
 
 STRICT RULES
 - Detect ONLY the foreground clothing and accessories that are worn by the main, centered person, or the centered product itself.
 - IGNORE the background and anything not worn: beds, sofas, furniture, bags lying around, walls, other people, hangers, mannequin stands/bases, shop displays, price tags, and reflections.
-- One entry per distinct garment (e.g. jacket, shirt, trousers, shoes, watch, belt, sunglasses, bag). Do not list the same garment twice. Skip tiny or unclear items.
+- One entry per distinct garment (e.g. coat, blazer, shirt, t-shirt, trousers, jeans, skirt, shoes, tie, watch, belt, sunglasses, bag). Do not list the same garment twice. Skip tiny or unclear items.
 - box_2d is [ymin, xmin, ymax, xmax] scaled 0-1000 and must tightly surround that single garment.
 - color_hex must be the garment's own dominant color (not lighting, skin, or background) as #RRGGBB.
-- name: short and product-like, e.g. 'Navy Slim-Fit Blazer'.
+- name: short and product-like, e.g. 'Black Tailored Coat', 'Black Silk Tie', 'Navy Slim-Fit Blazer'.
 - category must be exactly one of: Tops, Bottoms, Footwear, Accessories.
+- Use Tops for coats, jackets, blazers, shirts, tees, kurtis, kurtas, blouses; Accessories for ties, belts, watches, bags, sunglasses, jewelry, dupattas.
 - formality: Casual, Smart Casual, Formal, Athleisure or Festive. season: All-Season, Summer, Winter, Monsoon or Spring/Autumn.
 - occasion: College / Everyday, Smart Casual, Party / Night Out, Formal / Presentation or Ethnic / Festive.
-- warmth: 0 (sunglasses, shorts) to 5 (heavy winter jacket). confidence: your certainty 0-1.
+- warmth: 0 (tie, sunglasses, shorts) to 5 (heavy winter coat). confidence: your certainty 0-1.
+- fit: silhouette/drape — must be exactly one of: fitted (body-skimming, slim, tailored), regular (standard mid-size ease), oversized (relaxed boxy cut, dropped shoulders, wide leg), extra-oversized (baggy streetwear drape, pronounced drop-shoulder).
 """
 
 
@@ -420,14 +441,18 @@ def _rating_from_schema(r: RatingSchema, selected: list[WardrobeItem], fallback:
 async def generate_outfit(items: list[WardrobeItem], req: RecommendRequest, weather: Optional[Weather]) -> Outfit:
     fallback = stylist.recommend_outfit(items, req, weather)
     try:
-        clean = [i for i in items if i.status == "Clean"]
+        clean = stylist._clean(items, req.gender)  # noqa: SLF001
         if not is_configured() or len(clean) < 3:
             return fallback
         by_id = {i.id: i for i in clean}
+        gender_line = f"Active style mode: {req.gender} (choose only pieces fitting this wardrobe)." if req.gender else ""
+        body_line = _body_line(req.body_shape, req.height_cm, req.waist_in, req.fit)
         prompt = f"""You are an elite personal stylist. Build ONE outfit from the user's CLEAN closet only.
 
 Occasion: {req.occasion}
 Mood: {req.mood}
+{gender_line}
+{body_line}
 {_weather_line(weather) if req.adapt_weather else 'Weather: ignore.'}
 Variation seed: {req.variant} (a higher number means choose a different but still great combination than the obvious one).
 
@@ -435,17 +460,19 @@ Closet (use ONLY these ids):
 {_closet_lines(clean)}
 
 Rules
-- Choose exactly one top (a Tops item that is not a jacket/hoodie layer unless nothing else exists), one bottom, one footwear, 1-3 accessories.
-- outerwear_id: a Tops item of type Jacket/Blazer/Hoodie/Overshirt/Sweater/Sweatshirt only when weather or occasion calls for a layer (>=26C: never warmth>=3 layers; <=16C: add a layer), else an empty string.
-- Rain: prefer boots and darker bottoms. Match formality to the occasion; for Ethnic / Festive wear festive pieces if present, otherwise the most formal pieces and say honestly that no festive pieces exist.
-- Respect the mood: Minimal & Clean = neutrals/low contrast; Streetwear = tees/hoodies/sneakers; Bold = one saturated accent; Cozy = warm layers; Sharp = formal pieces and a watch.
-- rating: honest scores 0-10 (overall realistic range 6.5-9.6). advice must be exactly ONE sentence that names concrete closet items not used in this outfit when possible.
+- Choose exactly one top (a Tops item that is not a jacket/coat/hoodie layer unless nothing else exists), one bottom, one footwear, 1-3 accessories.
+- outerwear_id: a Tops item of type Coat/Jacket/Blazer/Hoodie/Overshirt/Sweater/Sweatshirt only when weather or occasion calls for a layer (>=26C: never warmth>=3 heavy coats/layers; <=16C: add a warm layer), else an empty string.
+- Rain: prefer boots/dark footwear and darker bottoms; avoid suede shoes or pale white/ivory bottoms. Strictly honor occasion tags: for Ethnic / Festive ALWAYS choose traditional/ethnic pieces (Kurti, Kurta, Palazzo, Dupatta, Juttis) over western shirts/tees when available; only fall back to formal pieces if no festive pieces exist.
+- Respect the mood: Minimal & Clean = neutrals/low contrast; Streetwear = tees/hoodies/sneakers; Bold = one saturated accent; Cozy = warm layers; Sharp = formal pieces, tie, and a watch.
+- rationale: explain why the items fit the weather, occasion, and the user's body proportions.
+- rating: honest scores 0-10 (overall realistic range 6.5-9.6). advice must be exactly ONE actionable proportion/styling sentence tailored to their body measurements and unused closet pieces when possible.
 """
         parsed = await _generate(
             "outfit",
             [prompt],
             OutfitSchema,
-            [_items_digest(clean), req.occasion, req.mood, req.variant, req.adapt_weather,
+            [_items_digest(clean), req.occasion, req.mood, req.variant, req.adapt_weather, req.gender,
+             req.body_shape, req.height_cm, req.waist_in, req.fit,
              None if weather is None or not req.adapt_weather else (round(weather.temp_c), weather.is_rainy)],
         )
         if parsed is None:
@@ -511,32 +538,39 @@ async def rate_outfit(
     occasion: Optional[str],
     weather: Optional[Weather],
     all_items: Optional[list[WardrobeItem]] = None,
+    body_shape: Optional[str] = None,
+    height_cm: Optional[float] = None,
+    waist_in: Optional[float] = None,
+    fit: Optional[str] = None,
 ) -> OutfitRating:
     fallback = stylist.score_outfit(selected, occasion, weather, all_items)
     try:
         if not is_configured() or not selected:
             return fallback
         others = [i for i in (all_items or []) if i.status == "Clean" and i.id not in {s.id for s in selected}]
-        prompt = f"""You are a candid but kind fashion critic. Rate this outfit.
+        body_line = _body_line(body_shape, height_cm, waist_in, fit)
+        prompt = f"""You are a candid, expert personal stylist. Rate this outfit and give tailored proportion & styling advice.
 
 Occasion: {occasion or 'unspecified'}
+{body_line}
 {_weather_line(weather)}
 
 Outfit:
 {_closet_lines(selected)}
 
-Other clean pieces the user owns (use these names in the advice):
+Other clean pieces the user owns (use these names in the advice when helpful):
 {_closet_lines(others) if others else '(none)'}
 
 Return honest 0-10 scores (overall realistic range 6.5-9.6 for decent outfits; lower for clashes such as a hoodie at a formal event).
 Color harmony: name the scheme (Neutral Monochrome, Tonal Neutrals + Accent, Complementary, Analogous or High Contrast).
-advice: EXACTLY ONE sentence that names concrete items from the other pieces when possible, e.g. 'Add your Tan Leather Belt and Gold Round Sunglasses to sharpen the silhouette.'
+advice: EXACTLY ONE actionable proportion and styling sentence tailored to the user's body shape, measurements, fit, and outfit pieces (naming specific unused closet pieces when helpful).
 """
         parsed = await _generate(
             "rate",
             [prompt],
             RatingSchema,
-            [_items_digest(selected), _items_digest(others), occasion, None if weather is None else (round(weather.temp_c), weather.is_rainy)],
+            [_items_digest(selected), _items_digest(others), occasion, body_shape, height_cm, waist_in, fit,
+             None if weather is None else (round(weather.temp_c), weather.is_rainy)],
         )
         if parsed is None:
             return fallback

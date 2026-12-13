@@ -18,7 +18,7 @@ from models import (
 
 _COLUMNS = (
     "id", "name", "category", "type", "color", "color_hex", "season", "occasion",
-    "formality", "warmth", "status", "wear_count", "image_url", "last_worn", "created_at",
+    "formality", "warmth", "fit", "gender", "status", "wear_count", "image_url", "last_worn", "created_at",
 )
 
 _SCHEMA = """
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS wardrobe_items (
     occasion   TEXT NOT NULL DEFAULT 'College / Everyday',
     formality  TEXT NOT NULL DEFAULT 'Casual',
     warmth     INTEGER NOT NULL DEFAULT 1,
+    fit        TEXT NOT NULL DEFAULT 'regular',
+    gender     TEXT NOT NULL DEFAULT 'unisex',
     status     TEXT NOT NULL DEFAULT 'Clean',
     wear_count INTEGER NOT NULL DEFAULT 0,
     image_url  TEXT NOT NULL DEFAULT '',
@@ -41,6 +43,7 @@ CREATE TABLE IF NOT EXISTS wardrobe_items (
 );
 CREATE INDEX IF NOT EXISTS idx_items_category ON wardrobe_items(category);
 CREATE INDEX IF NOT EXISTS idx_items_status ON wardrobe_items(status);
+CREATE INDEX IF NOT EXISTS idx_items_gender ON wardrobe_items(gender);
 """
 
 
@@ -80,18 +83,83 @@ def _new_id() -> str:
     return "itm-" + uuid.uuid4().hex[:8]
 
 
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    """Backfill schema columns added after the initial release on existing dev databases."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(wardrobe_items)").fetchall()}
+    if "fit" not in cols:
+        conn.execute("ALTER TABLE wardrobe_items ADD COLUMN fit TEXT NOT NULL DEFAULT 'regular'")
+    if "gender" not in cols:
+        conn.execute("ALTER TABLE wardrobe_items ADD COLUMN gender TEXT NOT NULL DEFAULT 'unisex'")
+
+
 # --------------------------------------------------------------------------- setup
 def init_db() -> None:
-    """Create the table and seed demo data when the closet is empty."""
+    """Create the table and seed demo data when the closet is empty or needs starter migration."""
     config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _connect() as conn:
+        _ensure_table_exists = "SELECT name FROM sqlite_master WHERE type='table' AND name='wardrobe_items'"
+        had_table = conn.execute(_ensure_table_exists).fetchone() is not None
+        if had_table:
+            _ensure_columns(conn)
         conn.executescript(_SCHEMA)
         (count,) = conn.execute("SELECT COUNT(*) FROM wardrobe_items").fetchone()
-        if count == 0 and config.SEED_PATH.exists():
-            seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+        if not config.SEED_PATH.exists():
+            return
+        seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+        if count == 0:
             for raw in seed:
                 item = WardrobeItem(**raw)
                 _insert(conn, item.model_dump())
+            return
+        # Sync starter seed rows (itm-w01..12, itm-m01..08) and remove legacy demo IDs while preserving user items.
+        seed_ids = {raw["id"] for raw in seed}
+        legacy_ids = [f"itm-{i:03d}" for i in range(1, 21)]
+        extra_seed_ids = [
+            f"itm-w{i:02d}" for i in range(13, 30) if f"itm-w{i:02d}" not in seed_ids
+        ] + [
+            f"itm-m{i:02d}" for i in range(9, 30) if f"itm-m{i:02d}" not in seed_ids
+        ]
+        to_prune = legacy_ids + extra_seed_ids
+        if to_prune:
+            marks = ", ".join("?" * len(to_prune))
+            conn.execute(f"DELETE FROM wardrobe_items WHERE id IN ({marks})", to_prune)
+
+        existing_rows = {
+            r["id"]: r for r in conn.execute("SELECT id, name, image_url FROM wardrobe_items").fetchall()
+        }
+        for raw in seed:
+            rid = raw["id"]
+            if rid not in existing_rows:
+                item = WardrobeItem(**raw)
+                _insert(conn, item.model_dump())
+                continue
+            cur_row = existing_rows[rid]
+            url = raw.get("image_url") or ""
+            if (
+                not cur_row["image_url"]
+                or str(cur_row["image_url"]).startswith("http")
+                or cur_row["image_url"] != url
+                or cur_row["name"] != raw["name"]
+            ):
+                conn.execute(
+                    "UPDATE wardrobe_items SET name=?, category=?, type=?, color=?, color_hex=?, season=?, "
+                    "occasion=?, formality=?, warmth=?, fit=?, gender=?, image_url=? WHERE id=?",
+                    (
+                        raw["name"],
+                        raw["category"],
+                        raw["type"],
+                        raw["color"],
+                        raw["color_hex"],
+                        raw["season"],
+                        raw["occasion"],
+                        raw["formality"],
+                        raw["warmth"],
+                        raw.get("fit", "regular"),
+                        raw.get("gender", "unisex"),
+                        url,
+                        rid,
+                    ),
+                )
 
 
 def count_items() -> int:
@@ -104,8 +172,9 @@ def list_items(
     category: Optional[str] = None,
     status: Optional[str] = None,
     q: Optional[str] = None,
+    gender: Optional[str] = None,
 ) -> list[WardrobeItem]:
-    """List items newest-first. `q` matches name/color/occasion/type/season case-insensitively."""
+    """List items newest-first. `q` matches name/color/occasion/type/season/fit case-insensitively."""
     clauses: list[str] = []
     params: list[str] = []
     if category:
@@ -114,9 +183,12 @@ def list_items(
     if status:
         clauses.append("LOWER(status) = LOWER(?)")
         params.append(status.strip())
+    if gender and gender.strip().lower() in ("women", "men"):
+        clauses.append("LOWER(gender) IN (LOWER(?), 'unisex')")
+        params.append(gender.strip())
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
-        fields = ("name", "color", "occasion", "type", "season")
+        fields = ("name", "color", "occasion", "type", "season", "fit")
         clauses.append("(" + " OR ".join(f"LOWER({f}) LIKE ?" for f in fields) + ")")
         params.extend([like] * len(fields))
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""

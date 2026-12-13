@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion';
 import { Check, X } from 'lucide-react';
-import type { Category, DetectedItem, Formality, Occasion, Season } from '../../types';
-import { CATEGORIES, FORMALITIES, ITEM_TYPES, OCCASIONS, SEASONS } from '../../types';
+import type { Category, DetectedItem, Fit, Formality, Gender, Occasion, Season } from '../../types';
+import { CATEGORIES, FIT_LABELS, FITS, FORMALITIES, GENDERS, ITEM_TYPES, OCCASIONS, SEASONS } from '../../types';
 import { cn, needsBorder } from '../../lib/utils';
 import { staggerItem } from '../../lib/motion';
 import ItemImage from '../common/ItemImage';
@@ -152,6 +152,18 @@ export default function DetectedItemCard({
               <label className="label" htmlFor={`${id}-occ`}>Occasion</label>
               <select id={`${id}-occ`} className="select" value={item.occasion} onChange={(e) => onChange({ occasion: e.target.value as Occasion })}>
                 {OCCASIONS.map((o) => <option key={o}>{o}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="label" htmlFor={`${id}-fit`}>Fit</label>
+              <select id={`${id}-fit`} className="select" value={item.fit} onChange={(e) => onChange({ fit: e.target.value as Fit })}>
+                {FITS.map((f) => <option key={f} value={f}>{FIT_LABELS[f]}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="label" htmlFor={`${id}-gender`}>Collection</label>
+              <select id={`${id}-gender`} className="select capitalize" value={item.gender} onChange={(e) => onChange({ gender: e.target.value as Gender })}>
+                {GENDERS.map((g) => <option key={g} value={g}>{g === 'women' ? "Women's" : g === 'men' ? "Men's" : 'Unisex'}</option>)}
               </select>
             </div>
           </div>

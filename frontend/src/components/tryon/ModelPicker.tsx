@@ -1,126 +1,199 @@
-import { useMemo } from 'react';
+import { useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Check } from 'lucide-react';
-import type { WardrobeItem } from '../../types';
+import { Camera, Check, UserRound, X } from 'lucide-react';
+import type { StyleGender } from '../../types';
 import { pillSpring, staggerContainer, staggerItem } from '../../lib/motion';
 import { cn } from '../../lib/utils';
-import { metricsFor } from '../../lib/body';
-import BodyFigure from './BodyFigure';
-import type { FigureLook } from './avatars';
-import { AVATARS, STUDIO_MODELS } from './avatars';
-import type { LayerOutfit } from './GarmentLayers';
+import { REAL_MODELS } from './models';
 
-function portraitTee(color: string): WardrobeItem {
-  return {
-    id: 'portrait-tee',
-    name: 'Portrait tee',
-    category: 'Tops',
-    type: 'T-Shirt',
-    color: 'Neutral',
-    color_hex: color,
-    season: 'All-Season',
-    occasion: 'College / Everyday',
-    formality: 'Casual',
-    warmth: 1,
-    status: 'Clean',
-    wear_count: 0,
-    image_url: '',
-    last_worn: null,
-    created_at: '',
-  };
-}
-
-interface CardProps {
-  name: string;
-  descriptor: string;
-  look: FigureLook;
-  body: Parameters<typeof metricsFor>[0];
-  backdrop: string;
-  tee: string;
-  active: boolean;
-  ringId: string;
-  onSelect: () => void;
-}
-
-/** Head-and-shoulders portrait card — cropped from the same figure geometry used for the full-body preview. */
-function PortraitCard({ name, descriptor, look, body, backdrop, tee, active, ringId, onSelect }: CardProps) {
-  const m = useMemo(() => metricsFor(body), [body]);
-  const outfit = useMemo<LayerOutfit>(() => ({ top: portraitTee(tee), outerwear: null, bottom: null, footwear: null, accessories: [] }), [tee]);
-  const vb = `${m.cx - 74} ${m.top - 12} 148 190`;
-  return (
-    <motion.button
-      variants={staggerItem}
-      type="button"
-      onClick={onSelect}
-      aria-pressed={active}
-      aria-label={`${name} — ${descriptor}`}
-      className={cn(
-        'group relative overflow-hidden rounded-2xl border bg-surface text-left transition-all duration-300',
-        active ? 'border-transparent shadow-soft' : 'border-line hover:-translate-y-1 hover:shadow-lift',
-      )}
-    >
-      {active && (
-        <motion.span layoutId={ringId} transition={pillSpring} className="pointer-events-none absolute inset-0 z-20 rounded-2xl ring-2 ring-accent" />
-      )}
-      <div className="relative aspect-[4/4.6] w-full overflow-hidden" style={{ background: backdrop }}>
-        <BodyFigure m={m} look={look} outfit={outfit} viewBox={vb} floor={false} className="absolute inset-0 transition-transform duration-500 group-hover:scale-[1.03]" title={name} />
-        {active && (
-          <span className="absolute right-2 top-2 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-white shadow">
-            <Check size={12} strokeWidth={3} />
-          </span>
-        )}
-      </div>
-      <div className="px-3 py-2.5">
-        <p className="text-[13px] font-semibold text-ink">{name}</p>
-        <p className="truncate text-[11px] text-muted">{descriptor}</p>
-      </div>
-    </motion.button>
-  );
+export interface UploadedModelPhoto {
+  file: File;
+  url: string;
 }
 
 interface Props {
-  kind: 'avatar' | 'studio';
-  value: string;
-  onChange: (id: string) => void;
+  gender: StyleGender;
+  selectedId: string;
+  userPhoto: UploadedModelPhoto | null;
+  onSelectModel: (id: string) => void;
+  onPickPhoto: (file: File) => void;
+  onClearPhoto: () => void;
 }
 
-export default function ModelPicker({ kind, value, onChange }: Props) {
-  if (kind === 'avatar') {
-    return (
-      <motion.div variants={staggerContainer} initial="hidden" animate="show" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {AVATARS.map((a) => (
-          <PortraitCard
-            key={a.id}
-            name={a.name}
-            descriptor={a.descriptor}
-            look={a.look}
-            body={a.body}
-            backdrop={`linear-gradient(180deg, ${a.backdrop[0]}, ${a.backdrop[1]})`}
-            tee="#E9E7E1"
-            active={value === a.id}
-            ringId="model-ring-avatar"
-            onSelect={() => onChange(a.id)}
-          />
-        ))}
-      </motion.div>
-    );
-  }
+export default function ModelPicker({
+  gender,
+  selectedId,
+  userPhoto,
+  onSelectModel,
+  onPickPhoto,
+  onClearPhoto,
+}: Props) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({});
+  const models = REAL_MODELS.filter((m) => m.gender === gender);
+  const usingCustom = Boolean(userPhoto && selectedId === 'custom-photo');
+
+  const markBroken = (url: string) => {
+    setBrokenUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  };
+
   return (
-    <motion.div variants={staggerContainer} initial="hidden" animate="show" className="grid grid-cols-3 gap-3">
-      {STUDIO_MODELS.map((s) => (
-        <PortraitCard
-          key={s.id}
-          name={s.name}
-          descriptor={s.descriptor}
-          look={s.look}
-          body={s.body}
-          backdrop="linear-gradient(180deg,#F7F6F3,#ECEAE5)"
-          tee="#F2F0EB"
-          active={value === s.id}
-          ringId="model-ring-studio"
-          onSelect={() => onChange(s.id)}
-        />
-      ))}
-    </motion.div>
+    <div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) onPickPhoto(f);
+          e.target.value = '';
+        }}
+      />
+
+      <motion.div
+        key={`models-${gender}`}
+        variants={staggerContainer}
+        initial="hidden"
+        animate="show"
+        className={cn(
+          'grid grid-cols-2 gap-2.5',
+          models.length === 3 ? 'sm:grid-cols-4' : 'sm:grid-cols-5',
+        )}
+      >
+        {models.map((m) => {
+          const active = !usingCustom && selectedId === m.id;
+          const broken = Boolean(brokenUrls[m.photoUrl]);
+          return (
+            <motion.button
+              key={m.id}
+              variants={staggerItem}
+              type="button"
+              onClick={() => onSelectModel(m.id)}
+              aria-pressed={active}
+              aria-label={`${m.name} — ${m.bodyLabel}`}
+              className={cn(
+                'group relative overflow-hidden rounded-2xl border bg-surface text-left transition-all duration-300',
+                active ? 'border-transparent shadow-soft' : 'border-line hover:-translate-y-0.5 hover:shadow-lift',
+              )}
+            >
+              {active && (
+                <motion.span
+                  layoutId="model-ring-real"
+                  transition={pillSpring}
+                  className="pointer-events-none absolute inset-0 z-20 rounded-2xl ring-2 ring-accent"
+                />
+              )}
+              <div className="relative aspect-[3/3.8] w-full overflow-hidden bg-ivory">
+                {broken ? (
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-gradient-to-b from-ivory to-white text-muted">
+                    <UserRound size={24} strokeWidth={1.5} />
+                    <span className="text-[11px] font-semibold text-ink">{m.name}</span>
+                  </div>
+                ) : (
+                  <img
+                    src={m.photoUrl}
+                    alt={`${m.name} (${m.bodyLabel})`}
+                    loading="lazy"
+                    onError={() => markBroken(m.photoUrl)}
+                    className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-[1.03]"
+                  />
+                )}
+                {active && (
+                  <span className="absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-white shadow">
+                    <Check size={12} strokeWidth={3} />
+                  </span>
+                )}
+              </div>
+              <div className="px-2.5 py-2">
+                <p className="truncate text-[12px] font-semibold text-ink">{m.name}</p>
+                <p className="truncate text-[10px] font-medium text-accent-700">{m.bodyLabel}</p>
+              </div>
+            </motion.button>
+          );
+        })}
+
+        {/* Upload Your Own Photo */}
+        <motion.div
+          variants={staggerItem}
+          className={cn(
+            'group relative overflow-hidden rounded-2xl border bg-surface text-left transition-all duration-300',
+            usingCustom
+              ? 'border-transparent shadow-soft'
+              : 'border-dashed border-gray-300 hover:-translate-y-0.5 hover:border-accent-300 hover:shadow-soft',
+          )}
+        >
+          {usingCustom && (
+            <motion.span
+              layoutId="model-ring-real"
+              transition={pillSpring}
+              className="pointer-events-none absolute inset-0 z-20 rounded-2xl ring-2 ring-accent"
+            />
+          )}
+
+          {userPhoto ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onSelectModel('custom-photo')}
+                aria-pressed={usingCustom}
+                className="block w-full text-left"
+              >
+                <div className="relative aspect-[3/3.8] w-full overflow-hidden bg-ivory">
+                  {brokenUrls[userPhoto.url] ? (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-ivory text-muted">
+                      <Camera size={22} strokeWidth={1.5} />
+                      <span className="text-[10px] font-medium">Photo ready</span>
+                    </div>
+                  ) : (
+                    <img
+                      src={userPhoto.url}
+                      alt="Your uploaded photo"
+                      onError={() => markBroken(userPhoto.url)}
+                      className="h-full w-full object-cover object-top"
+                    />
+                  )}
+                  {usingCustom && (
+                    <span className="absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-white shadow">
+                      <Check size={12} strokeWidth={3} />
+                    </span>
+                  )}
+                </div>
+                <div className="px-2.5 py-2">
+                  <p className="truncate text-[12px] font-semibold text-ink">Your Photo</p>
+                  <p className="truncate text-[10px] text-muted">Uploaded · Ready</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClearPhoto();
+                }}
+                aria-label="Clear uploaded photo"
+                title="Clear photo"
+                className="absolute left-1.5 top-1.5 z-20 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+              >
+                <X size={11} strokeWidth={2.5} />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              className="flex h-full min-h-[160px] w-full flex-col items-center justify-center gap-2 p-3 text-center"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-accent-50 text-accent transition-transform group-hover:scale-105">
+                <Camera size={18} strokeWidth={1.75} />
+              </span>
+              <div>
+                <p className="text-[12px] font-semibold leading-tight text-ink">Upload Your Own Photo</p>
+                <p className="mt-0.5 text-[10px] leading-snug text-muted">Full or half-body</p>
+              </div>
+            </button>
+          )}
+        </motion.div>
+      </motion.div>
+    </div>
   );
 }
