@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Sparkles, UserRound } from 'lucide-react';
 import type { Fit, TryOnResult, WardrobeItem } from '../../types';
@@ -43,6 +43,9 @@ export default function TryOnStage({
   const [brokenRenderedUrl, setBrokenRenderedUrl] = useState<string | null>(null);
 
   const resolvedRendered = rendered?.image_url ? mediaUrl(rendered.image_url) : '';
+  useEffect(() => {
+    setBrokenRenderedUrl(null);
+  }, [resolvedRendered]);
   const showRendered = view === 'rendered' && Boolean(resolvedRendered) && brokenRenderedUrl !== resolvedRendered;
   const modelBroken = !modelPhotoUrl || brokenModelUrl === modelPhotoUrl;
 
@@ -50,7 +53,7 @@ export default function TryOnStage({
     <div
       className={cn(
         'relative overflow-hidden rounded-2xl border border-line bg-[#F6F5F2] shadow-soft',
-        showRendered ? 'aspect-[3/4]' : 'min-h-[420px]',
+        showRendered ? 'bg-[#EAEBE9]' : 'min-h-[420px]',
         className,
       )}
     >
@@ -62,13 +65,13 @@ export default function TryOnStage({
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.35 }}
-            className="relative h-full w-full bg-surface"
+            className="relative flex aspect-[9/16] max-h-[680px] w-full items-center justify-center bg-[#EAEBE9]"
           >
             <img
               src={resolvedRendered}
               alt="Virtual try-on studio look"
               onError={() => setBrokenRenderedUrl(resolvedRendered)}
-              className="h-full w-full object-cover object-top"
+              className="h-full w-full object-contain"
             />
           </motion.div>
         ) : (

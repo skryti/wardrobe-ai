@@ -41,7 +41,7 @@ export class ApiError extends Error {
 /** Thrown internally when the server cannot be reached or fails; triggers the offline fallback. */
 class Unreachable extends Error {}
 
-const TIMEOUT = { health: 3000, crud: 8000, ai: 45000, tryOn: 60000 } as const;
+const TIMEOUT = { health: 3000, crud: 8000, ai: 45000, tryOn: 75000 } as const;
 
 let online = false;
 
@@ -398,7 +398,7 @@ export const api = {
           }
         }
         if (photoBlob) form.append('photo', photoBlob, 'model.jpg');
-        return request<TryOnResult>('/api/try-on', { method: 'POST', form, timeout: TIMEOUT.ai });
+        return request<TryOnResult>('/api/try-on', { method: 'POST', form, timeout: TIMEOUT.tryOn });
       },
       () => ({
         image_url: null,

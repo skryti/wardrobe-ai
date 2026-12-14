@@ -1,16 +1,16 @@
-"""Photorealistic AI Virtual Try-On service (free-tier compatible, identity & color locked).
+"""Photorealistic AI Virtual Try-On service (free-tier compatible, purely positive FLUX prompts).
 
 Flow:
-1. Locks each studio model preset (Aanya, Zara, Naina, Meera, Aarav, Kabir, Rohan) to its
-   exact canonical appearance profile (age, ethnicity, hair, skin tone, body build). For
-   user-uploaded photos, uses `gemini-3.5-flash-lite` vision to extract their exact hair,
-   skin tone, facial features, and body proportions.
-2. Formats selected garments with strict slot-by-slot color & cut separation so top,
-   outerwear, bottom, footwear, and accessories never bleed colors or hallucinate props.
-3. Calls `gemini-3.5-flash-lite` multimodally (model photo + garment photos) to refine the
-   strict color-locked photography prompt and produce brief stylist feedback.
-4. Fetches the studio image from Pollinations Flux (`https://image.pollinations.ai/prompt/...`
-   with `User-Agent`, 45s timeout, retry) and returns it as a base64 JPEG data URL.
+1. Loads the selected studio model image (`../frontend/public/models/...` or uploaded user
+   photo bytes) AND every selected garment's actual product image (`../frontend/public/items/...`,
+   `/uploads/...`, or URL).
+2. Attaches the person image and all selected garment images to `gemini-3.5-flash-lite`
+   (using `GEMINI_API_KEY` from `backend/.env`), returning strict JSON with `score`,
+   `style_tags`, `stylist_feedback`, and `image_prompt` (45-65 words, purely positive visual
+   descriptions only — zero negative phrasing that FLUX would hallucinate).
+3. Fetches `https://image.pollinations.ai/prompt/{encoded_prompt}?width=576&height=1024&nologo=true&enhance=false&model=flux`
+   with a 40-second timeout (`model=flux` ONLY, no `turbo` fallback), or falls back cleanly to
+   the selected model portrait and garment cards alongside Gemini's styling feedback.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import asyncio
 import base64
 import io
 import logging
+import re
 import urllib.parse
 from pathlib import Path
 from typing import Optional
@@ -39,88 +40,70 @@ _CANONICAL_MODELS: dict[str, dict[str, str]] = {
     "women-aanya": {
         "name": "Aanya",
         "body_label": "Slim / Petite",
-        "profile": (
-            "22-year-old Indian woman, slim petite build, straight dark brown shoulder-length hair, "
-            "fair-wheatish skin tone, front-facing natural calm expression"
-        ),
+        "profile": "22-year-old Indian woman, slim petite build, straight dark brown shoulder-length hair, fair-wheatish skin",
     },
     "women-zara": {
         "name": "Zara",
         "body_label": "Pear-Shaped",
-        "profile": (
-            "24-year-old Indian woman, pear-shaped build with narrower shoulders and fuller wider hips, "
-            "wavy black hair tied in a low ponytail, medium warm skin tone, front-facing natural expression"
-        ),
+        "profile": "24-year-old Indian woman, pear-shaped build with fuller hips, wavy black ponytail, medium warm skin",
     },
     "women-naina": {
         "name": "Naina",
         "body_label": "Curvy / Hourglass",
-        "profile": (
-            "25-year-old Indian woman, curvy hourglass figure with balanced bust and hips and defined waist, "
-            "long glossy black hair, wheatish skin tone, front-facing natural expression"
-        ),
+        "profile": "25-year-old Indian woman, curvy hourglass build, long glossy black hair, wheatish skin",
     },
     "women-meera": {
         "name": "Meera",
         "body_label": "Chubby / Plus-Size",
-        "profile": (
-            "26-year-old Indian woman, chubby plus-size build with fuller arms, waist, and hips, "
-            "soft dark brown layered hair, warm olive skin tone, front-facing natural expression"
-        ),
+        "profile": "26-year-old Indian woman, chubby plus-size build, soft dark brown layered hair, olive skin",
     },
     "men-aarav": {
         "name": "Aarav",
         "body_label": "Slim",
-        "profile": (
-            "23-year-old Indian man, slim lean build, neat short black hair, "
-            "wheatish skin tone, front-facing natural calm expression"
-        ),
+        "profile": "23-year-old Indian man, slim lean build, neat short black hair, wheatish skin",
     },
     "men-kabir": {
         "name": "Kabir",
         "body_label": "Athletic",
-        "profile": (
-            "25-year-old Indian man, athletic broad-shouldered build with toned chest and tapered waist, "
-            "short textured black hair, medium warm skin tone, front-facing natural expression"
-        ),
+        "profile": "25-year-old Indian man, athletic broad-shouldered build, short textured black hair, medium warm skin",
     },
     "men-rohan": {
         "name": "Rohan",
         "body_label": "Broad / Heavy",
-        "profile": (
-            "27-year-old Indian man, heavy broad build with fuller chest and torso, "
-            "neat short black hair and light stubble, warm tan skin tone, front-facing natural expression"
-        ),
+        "profile": "27-year-old Indian man, heavy broad build, short black hair with light stubble, warm tan skin",
     },
 }
 
-_FIT_PROMPTS: dict[str, str] = {
-    "fitted": "tailored fitted cut closely following the torso and shoulders",
-    "regular": "classic regular fit with comfortable natural drape",
-    "oversized": "relaxed oversized fit with dropped shoulders and loose fabric folds",
-    "extra-oversized": "boxy extra-oversized fit with generous drop-shoulders and wide drape",
+_FIT_LABELS: dict[str, str] = {
+    "fitted": "fitted",
+    "regular": "regular-fit",
+    "oversized": "relaxed oversized",
+    "extra-oversized": "boxy extra-oversized",
 }
 
 _SHAPE_PROMPTS: dict[str, str] = {
-    "petite": "Slim / Petite build with compact proportions",
-    "slim": "Slim lean build",
-    "pear": "Pear-Shaped build with narrower shoulders and fuller hips",
-    "athletic": "Athletic broad-shouldered build",
-    "hourglass": "Curvy / Hourglass figure",
-    "broad": "Chubby / Plus-Size / Heavy broad build with fuller torso and limbs",
+    "petite": "slim petite woman",
+    "slim": "slim lean person",
+    "pear": "pear-shaped woman with fuller hips",
+    "athletic": "athletic broad-shouldered man",
+    "hourglass": "curvy hourglass woman",
+    "broad": "broad plus-size build",
 }
 
-_NEGATIVE_RULES = (
-    "Keep the exact same person, face, hair, skin tone, and body shape. "
-    "Realistic natural face and eyes, crisp studio fashion photography, plain light-grey seamless studio background. "
-    "Do NOT change garment colors, do NOT bleed top colors into bottoms or shoes, "
-    "do NOT add hats, beanies, sunglasses, or unrequested accessories."
+_PROMPT_END = "sharp natural realistic face, clear eyes, 85mm e-commerce lookbook photography."
+_NEG_PAREN_RE = re.compile(r"\([^)]*\b(?:no|not|never|without|avoid|zero)\b[^)]*\)", re.IGNORECASE)
+_NEG_CLAUSE_RE = re.compile(r"(?:,\s*|\b)(?:no|not|never|without|avoid|zero)\s+[^.,;]+", re.IGNORECASE)
+_FORBIDDEN_WORDS_RE = re.compile(
+    r"\b(?:bikinis?|swimwear|lingerie|underwear|briefs|bodysuits?|gowns?|robes?)\b",
+    re.IGNORECASE,
 )
 
 
 class _TryOnPromptSchema(BaseModel):
-    prompt: str
-    stylist_critique: str
+    score: float
+    style_tags: list[str]
+    stylist_feedback: str
+    image_prompt: str
 
 
 def _short_err(exc: Exception, limit: int = 180) -> str:
@@ -129,7 +112,7 @@ def _short_err(exc: Exception, limit: int = 180) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _canonical_profile(model_photo_url: str, body_shape: str, body_label: str) -> Optional[str]:
+def _canonical_profile(model_photo_url: str) -> Optional[str]:
     clean = (model_photo_url or "").split("?", 1)[0].lower()
     for key, info in _CANONICAL_MODELS.items():
         if key in clean:
@@ -137,42 +120,81 @@ def _canonical_profile(model_photo_url: str, body_shape: str, body_label: str) -
     return None
 
 
-def _slot_line(item: WardrobeItem, fit: Fit) -> str:
-    """Build a strict color-locked description for one selected garment."""
-    fit_txt = _FIT_PROMPTS.get(fit, _FIT_PROMPTS["regular"])
-    t_low = item.type.lower()
-    n_low = item.name.lower()
-    c = item.color
-
-    if item.category == "Tops" and item.type in OUTERWEAR_TYPES:
-        return f"Outerwear: {c} {item.name} worn neatly over the top layer ({fit_txt}, strictly {c})"
-    if item.category == "Tops":
-        anti_color = "NOT white, " if c.lower() != "white" else ""
-        cut_note = "full-length, NOT cropped, " if ("cami" in t_low or "shirt" in t_low or "tee" in t_low or "knit" in t_low) else ""
-        return f"Top: {c} {item.name} ({cut_note}{fit_txt}, {anti_color}strictly {c})"
-    if item.category == "Bottoms":
-        anti_color = "NOT pink, NOT grey, " if c.lower() in ("white", "crisp white") else ""
-        return f"Bottom: {c} {item.name} ({anti_color}color strictly {c} kept completely separate from top color)"
-    if item.category == "Footwear":
-        return f"Footwear: {c} {item.name} (strictly {c})"
-    if "tie" in t_low or "tie" in n_low:
-        return f"Tie: {c} {item.name} knotted neatly at collar (strictly {c})"
-    if "watch" in t_low:
-        return f"Wristwear: {c} {item.name} worn on left wrist (strictly {c})"
-    if "necklace" in t_low:
-        return f"Necklace: {c} {item.name} resting cleanly on collarbone (strictly {c})"
-    return f"Accessory: {c} {item.name} (strictly {c})"
-
-
-def _slot_breakdown(items: list[WardrobeItem], fit: Fit) -> str:
-    # Order logically: Top -> Outerwear -> Bottom -> Accessories -> Footwear
+def _ordered_items(items: list[WardrobeItem]) -> list[WardrobeItem]:
     tops = [i for i in items if i.category == "Tops" and i.type not in OUTERWEAR_TYPES]
     outer = [i for i in items if i.category == "Tops" and i.type in OUTERWEAR_TYPES]
     bottoms = [i for i in items if i.category == "Bottoms"]
     accs = [i for i in items if i.category == "Accessories"]
     shoes = [i for i in items if i.category == "Footwear"]
-    ordered = [*tops, *outer, *bottoms, *accs, *shoes]
-    return "; ".join(_slot_line(it, fit) for it in ordered)
+    return [*tops, *outer, *bottoms, *accs, *shoes]
+
+
+def _item_name_with_color(it: WardrobeItem) -> str:
+    name_low = it.name.lower()
+    if any(w.lower() in name_low for w in it.color.split() if len(w) > 2):
+        return it.name
+    return f"{it.color} {it.name}"
+
+
+def _slot_label(item: WardrobeItem, fit: Fit) -> str:
+    fit_txt = _FIT_LABELS.get(fit, "regular-fit")
+    t_low = item.type.lower()
+    n_low = item.name.lower()
+    label = _item_name_with_color(item)
+    if item.category == "Tops" and item.type in OUTERWEAR_TYPES:
+        return f"outerwear {label} ({fit_txt})"
+    if item.category == "Tops":
+        return f"upper-body top {label} ({fit_txt})"
+    if item.category == "Bottoms":
+        return f"separate legwear {label}"
+    if item.category == "Footwear":
+        return f"shoes {label}"
+    if "tie" in t_low or "tie" in n_low:
+        return f"{label} knotted at collar"
+    if "watch" in t_low:
+        return f"{label} on wrist"
+    if "necklace" in t_low:
+        return f"{label} on neck"
+    return label
+
+
+def _sanitize_positive_prompt(raw_prompt: str, fallback_prompt: str) -> str:
+    """Keep image_prompt purely positive and anchored with exact head-to-shoes framing."""
+    text = " ".join((raw_prompt or "").replace('"', "").split())
+    text = _NEG_PAREN_RE.sub("", text)
+    text = _NEG_CLAUSE_RE.sub("", text)
+    text = _FORBIDDEN_WORDS_RE.sub("", text)
+    text = re.sub(r"\s*,\s*,+", ", ", text)
+    text = re.sub(r"\s+([,.;])", r"\1", text)
+    text = re.sub(r"\s+", " ", text).strip(" ,.;")
+    if len(text.split()) < 14:
+        return fallback_prompt
+    low = text.lower()
+    if not low.startswith("wide-angle"):
+        text = (
+            "Wide-angle full-body studio fashion photograph standing alone from head down to shoes "
+            f"on a clean light-grey studio floor, {text}"
+        )
+    elif "grey studio floor" not in low:
+        text = text.rstrip(" .,") + ", standing on a clean light-grey studio floor"
+    if "85mm" not in text.lower():
+        text = text.rstrip(" .,") + f", {_PROMPT_END}"
+    elif not text.endswith("."):
+        text += "."
+    return text
+
+
+def _format_critique(feedback: str, score: Optional[float] = None, tags: Optional[list[str]] = None) -> str:
+    clean_fb = " ".join((feedback or "").split()).strip()
+    clean_tags = [t.strip() for t in (tags or []) if t and t.strip()][:3]
+    meta: list[str] = []
+    if score is not None and 0.0 <= score <= 10.0:
+        meta.append(f"Score: {score:.1f}/10")
+    if clean_tags:
+        meta.append(" · ".join(clean_tags))
+    if meta and clean_fb:
+        return f"{clean_fb} ({' | '.join(meta)})"
+    return clean_fb or "Balanced studio combination tailored to your selected model and garment fit."
 
 
 def _open_under(root: Path, rel_path: str) -> Optional[Image.Image]:
@@ -189,15 +211,34 @@ def _open_under(root: Path, rel_path: str) -> Optional[Image.Image]:
         return None
 
 
+def _decode_data_url(data_url: str) -> Optional[Image.Image]:
+    try:
+        _, payload = data_url.split(",", 1)
+        raw = base64.b64decode(payload)
+        if len(raw) > _MAX_IMAGE_BYTES:
+            return None
+        with Image.open(io.BytesIO(raw)) as im:
+            return ImageOps.exif_transpose(im).convert("RGB")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Data URL decode failed: %s", exc)
+        return None
+
+
 async def _fetch_image(client: httpx.AsyncClient, url: str) -> Optional[Image.Image]:
     if not url:
         return None
     try:
-        if url.startswith("/uploads/") or url.startswith("uploads/"):
-            rel = url.split("uploads/", 1)[1]
+        if url.startswith("data:image/"):
+            return await asyncio.to_thread(_decode_data_url, url)
+
+        parsed = urllib.parse.urlparse(url)
+        path_only = parsed.path if parsed.scheme else url.split("?", 1)[0]
+
+        if path_only.startswith("/uploads/") or path_only.startswith("uploads/"):
+            rel = path_only.split("uploads/", 1)[1]
             return await asyncio.to_thread(_open_under, config.UPLOAD_DIR, rel)
-        if url.startswith(("/items/", "/models/", "items/", "models/")):
-            return await asyncio.to_thread(_open_under, _FRONTEND_PUBLIC, url)
+        if path_only.startswith(("/items/", "/models/", "items/", "models/")):
+            return await asyncio.to_thread(_open_under, _FRONTEND_PUBLIC, path_only)
         if url.startswith(("http://", "https://")):
             resp = await client.get(url)
             resp.raise_for_status()
@@ -235,38 +276,63 @@ def _to_data_url(raw_bytes: bytes) -> str:
 
 
 def _fallback_prompt_and_critique(
-    items: list[WardrobeItem],
+    ordered: list[WardrobeItem],
     fit: Fit,
     body_shape: str,
     body_label: str,
     canonical: Optional[str],
 ) -> tuple[str, str]:
-    person_desc = canonical or f"fashion model with a {body_label or _SHAPE_PROMPTS.get(body_shape, 'balanced build')}"
-    slots = _slot_breakdown(items, fit)
+    fit_txt = _FIT_LABELS.get(fit, "regular-fit")
+    person_desc = canonical or f"{body_label or _SHAPE_PROMPTS.get(body_shape, 'fashion model')}"
+    tops = [_item_name_with_color(i) for i in ordered if i.category == "Tops" and i.type not in OUTERWEAR_TYPES]
+    outer = [_item_name_with_color(i) for i in ordered if i.category == "Tops" and i.type in OUTERWEAR_TYPES]
+    bottoms = [_item_name_with_color(i) for i in ordered if i.category == "Bottoms"]
+    accs = [_item_name_with_color(i) for i in ordered if i.category == "Accessories"]
+    shoes = [_item_name_with_color(i) for i in ordered if i.category == "Footwear"]
+
+    upper_pieces = [*tops, *outer]
+    upper_clause = f"{fit_txt} {' under '.join(upper_pieces)}" if upper_pieces else f"{fit_txt} tailored shirt"
+    lower_clause = f"separate {', '.join(bottoms)} covering legs to ankles" if bottoms else "separate dark tailored trousers covering legs to ankles"
+    shoe_clause = f"{', '.join(shoes)} on feet" if shoes else "clean casual shoes on feet"
+    acc_clause = f", {', '.join(accs)}" if accs else ""
+
     prompt = (
-        f"Full-body photorealistic studio fashion photograph of {person_desc}, standing front-facing. "
-        f"Wearing exact separate garments: {slots}. "
-        f"{_NEGATIVE_RULES}"
+        f"Wide-angle full-body studio fashion photograph of one solo {person_desc} "
+        "standing alone from head down to shoes on a clean light-grey studio floor, "
+        f"wearing a {upper_clause}, {lower_clause}, {shoe_clause}{acc_clause}, "
+        f"{_PROMPT_END}"
     )
-    critique = (
-        f"Balanced {fit.replace('-', ' ')} outfit tailored for {body_label or body_shape}: "
-        "each garment's hue and silhouette stay cleanly defined from top to footwear."
+    feedback = _format_critique(
+        f"Clean {fit.replace('-', ' ')} proportions tailored for {body_label or body_shape}, "
+        "keeping each piece's exact color and cut balanced from top to footwear.",
+        score=8.5,
+        tags=[fit.replace("-", " ").title(), "Studio Match"],
     )
-    return prompt, critique
+    return prompt, feedback
+
+
+def _pil_to_jpeg_bytes(img: Image.Image, max_side: int, quality: int) -> bytes:
+    buf = io.BytesIO()
+    rgb = img.convert("RGB")
+    rgb.thumbnail((max_side, max_side), Image.LANCZOS)
+    rgb.save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
 
 
 async def _analyze_with_gemini(
     person: Optional[Image.Image],
-    items: list[WardrobeItem],
+    ordered: list[WardrobeItem],
     thumbs: list[Optional[Image.Image]],
     fit: Fit,
     body_shape: str,
     body_label: str,
     model_photo_url: str,
 ) -> tuple[str, str, Optional[str]]:
-    """Inspect model/user photo + garment photos with `gemini-3.5-flash-lite` for a color & identity-locked prompt."""
-    canonical = _canonical_profile(model_photo_url, body_shape, body_label)
-    fallback_prompt, fallback_critique = _fallback_prompt_and_critique(items, fit, body_shape, body_label, canonical)
+    """Inspect attached model & garment photos with `gemini-3.5-flash-lite` to craft a purely positive FLUX prompt."""
+    canonical = _canonical_profile(model_photo_url)
+    fallback_prompt, fallback_critique = _fallback_prompt_and_critique(
+        ordered, fit, body_shape, body_label, canonical
+    )
     if not gemini_ai.is_configured():
         return fallback_prompt, fallback_critique, "GEMINI_API_KEY not configured in backend/.env"
 
@@ -277,49 +343,60 @@ async def _analyze_with_gemini(
         contents: list = []
 
         if person is not None:
-            p_buf = io.BytesIO()
-            p_rgb = person.convert("RGB")
-            p_rgb.thumbnail((960, 960), Image.LANCZOS)
-            p_rgb.save(p_buf, format="JPEG", quality=85)
-            contents.append(types.Part.from_bytes(data=p_buf.getvalue(), mime_type="image/jpeg"))
+            contents.append("MODEL / PERSON REFERENCE PHOTO (inspect exact appearance and likeness):")
+            contents.append(types.Part.from_bytes(data=_pil_to_jpeg_bytes(person, 896, 85), mime_type="image/jpeg"))
 
-        for thumb in thumbs:
+        attached_lines: list[str] = []
+        for idx, (item, thumb) in enumerate(zip(ordered, thumbs), start=1):
+            slot_desc = _slot_label(item, fit)
             if thumb is not None:
-                tb = io.BytesIO()
-                g = thumb.convert("RGB")
-                g.thumbnail((512, 512), Image.LANCZOS)
-                g.save(tb, format="JPEG", quality=82)
-                contents.append(types.Part.from_bytes(data=tb.getvalue(), mime_type="image/jpeg"))
+                contents.append(f"GARMENT PHOTO {idx} ({slot_desc}):")
+                contents.append(types.Part.from_bytes(data=_pil_to_jpeg_bytes(thumb, 512, 82), mime_type="image/jpeg"))
+                attached_lines.append(f"{idx}. [Photo attached] {slot_desc}")
+            else:
+                attached_lines.append(f"{idx}. [No photo] {slot_desc}")
 
-        slot_spec = _slot_breakdown(items, fit)
+        has_bottom = any(it.category == "Bottoms" for it in ordered)
+        bottom_note = (
+            ""
+            if has_bottom
+            else "- Include separate opaque charcoal tailored trousers covering legs to ankles as the lower-body garment.\n"
+        )
         identity_clause = (
-            f"LOCKED STUDIO MODEL IDENTITY (MUST preserve verbatim): {canonical}."
+            f"MODEL PROFILE (from model photo): {canonical} ({body_label})."
             if canonical
             else (
-                "USER PHOTO LIKENESS: Inspect Image 1 closely and extract the user's exact apparent gender, age, "
-                "hairstyle/length/color, skin tone, facial features, and body build so the portrait keeps their exact likeness."
+                "USER PHOTO LIKENESS: Inspect the attached person photo closely for exact apparent age, "
+                "gender ('woman' or 'man'), hairstyle/color, skin tone, and body build."
             )
         )
 
         contents.append(
-            "You are crafting a strict, color-locked fashion photography generation prompt.\n"
+            "Visually inspect the attached person photo and EVERY attached garment photo above.\n"
             f"{identity_clause}\n"
-            f"TARGET BODY LABEL: {body_label or _SHAPE_PROMPTS.get(body_shape, 'balanced build')}.\n"
-            f"EXACT SLOT-BY-SLOT OUTFIT (keep every piece's color strictly isolated — NEVER blend colors across slots):\n{slot_spec}\n\n"
-            f"MANDATORY VISUAL CONSTRAINTS: {_NEGATIVE_RULES}\n\n"
-            "Return JSON with exactly two fields:\n"
-            "1. `prompt`: A single-paragraph photorealistic full-body fashion studio prompt (85-130 words, <=820 characters, "
-            "no line breaks or quotes) that explicitly states: (a) the exact person's identity, hair, skin tone, and body shape; "
-            "(b) each selected garment slot with its exact color and cut separately so top and bottom colors never bleed; "
-            "and (c) plain light-grey seamless studio background, natural face and eyes, zero hats/beanies/sunglasses/unrequested accessories.\n"
-            "2. `stylist_critique`: Concise 1-2 sentence styling feedback on color harmony and proportion for this body type."
+            f"SELECTED OUTFIT PIECES (fit={_FIT_LABELS.get(fit, fit)}, body={body_label or _SHAPE_PROMPTS.get(body_shape, 'balanced')}):\n"
+            + "\n".join(attached_lines)
+            + "\n\nReturn strict JSON with `score` (0.0-10.0), `style_tags` (2-4 short tags), `stylist_feedback` "
+            "(concise 1-2 sentences on harmony and fit for this body type), and `image_prompt` (45-65 words):\n"
+            "RULES FOR `image_prompt`:\n"
+            "1. PURELY POSITIVE VISUAL DESCRIPTIONS ONLY: NEVER write negative words like 'no', 'not', 'never', "
+            "'without', 'avoid', or mention forbidden garments anywhere in `image_prompt`. Describe ONLY what IS worn.\n"
+            "2. SINGLE SUBJECT START: Start `image_prompt` with: "
+            "\"Wide-angle full-body studio fashion photograph of one solo [exact age, gender ('woman' or 'man'), hair, "
+            "skin tone, and body type] standing alone from head down to shoes on a clean light-grey studio floor\"\n"
+            "3. EXACT PIECE-BY-PIECE GARMENTS FROM PHOTOS:\n"
+            "   - Upper body: exact top cut, neckline, sleeve length, fit, and color from photo (plus exact outerwear layer if selected).\n"
+            "   - Lower body: explicitly describe the separate jeans, trousers, joggers, or skirt covering the legs down to the ankles in its exact photo color and cut.\n"
+            "   - Footwear & accessories: exact shoes visible on feet at the bottom of the frame, plus exact watch, necklace, or tie.\n"
+            f"{bottom_note}"
+            "4. END `image_prompt` WITH: \"sharp natural realistic face, clear eyes, 85mm e-commerce lookbook photography.\""
         )
 
         model_name = config.GEMINI_MODEL or "gemini-3.5-flash-lite"
         cfg = types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=_TryOnPromptSchema,
-            temperature=0.25,
+            temperature=0.2,
         )
 
         last_exc: Optional[Exception] = None
@@ -331,20 +408,14 @@ async def _analyze_with_gemini(
                     if isinstance(resp.parsed, _TryOnPromptSchema)
                     else _TryOnPromptSchema.model_validate_json(resp.text or "{}")
                 )
-                raw_prompt = " ".join((parsed.prompt or "").split()).strip()
-                if not raw_prompt:
-                    prompt_text = fallback_prompt
-                else:
-                    # Ensure negative guardrails are always appended within URL budget.
-                    tail = " Plain light-grey studio background, realistic natural face, keep exact garment colors, no hats or unrequested accessories."
-                    prompt_text = (raw_prompt[:690].rstrip(" ,.") + "." + tail)[:850]
-                critique_text = " ".join((parsed.stylist_critique or "").split()).strip() or fallback_critique
+                prompt_text = _sanitize_positive_prompt(parsed.image_prompt, fallback_prompt)
+                critique_text = _format_critique(parsed.stylist_feedback, parsed.score, parsed.style_tags)
                 return prompt_text, critique_text, None
             except errors.APIError as exc:
                 last_exc = exc
                 code = getattr(exc, "code", None)
                 if code in (500, 503) and attempt == 0:
-                    await asyncio.sleep(1.2)
+                    await asyncio.sleep(1.0)
                     continue
                 logger.exception("Gemini %s analysis failed (HTTP %s)", model_name, code)
                 break
@@ -364,50 +435,26 @@ async def _analyze_with_gemini(
 
 
 async def _render_pollinations_data_url(prompt_text: str) -> tuple[Optional[str], Optional[str]]:
-    """Fetch a photorealistic image from Pollinations (45s timeout + retry + model=flux->default fallback)."""
-    compact = " ".join(prompt_text.split())[:850]
+    """Fetch 576x1024 full-body studio try-on via `model=flux` ONLY (40s timeout, no turbo fallback)."""
+    compact = " ".join(prompt_text.split())
     encoded = urllib.parse.quote(compact, safe="")
-    urls = [
-        f"https://image.pollinations.ai/prompt/{encoded}?width=768&height=1024&nologo=true&model=flux",
-        f"https://image.pollinations.ai/prompt/{encoded}?width=768&height=1024&nologo=true",
-    ]
+    url = f"https://image.pollinations.ai/prompt/{encoded}?width=576&height=1024&nologo=true&enhance=false&model=flux"
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) WardrobeAI/1.0",
         "Accept": "image/*",
     }
 
-    last_exc: Optional[Exception] = None
-    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True, headers=headers) as client:
-        for url in urls:
-            for attempt in range(2):
-                try:
-                    resp = await client.get(url)
-                    if resp.status_code == 402:
-                        raise httpx.HTTPStatusError(
-                            "402 Payment Required on flux tier", request=resp.request, response=resp
-                        )
-                    resp.raise_for_status()
-                    if not resp.content or len(resp.content) > _MAX_IMAGE_BYTES:
-                        raise ValueError(f"Unexpected response size ({len(resp.content)} bytes)")
-                    data_url = await asyncio.to_thread(_to_data_url, resp.content)
-                    return data_url, None
-                except httpx.HTTPStatusError as exc:
-                    last_exc = exc
-                    logger.warning("Pollinations HTTP %s: %s", exc.response.status_code, exc)
-                    if exc.response.status_code == 402:
-                        break  # immediately fall back to default URL without model=flux
-                    if attempt == 0:
-                        await asyncio.sleep(1.5)
-                except Exception as exc:  # noqa: BLE001
-                    last_exc = exc
-                    logger.warning("Pollinations attempt %d failed: %s", attempt + 1, exc)
-                    if attempt == 0:
-                        await asyncio.sleep(1.5)
-
-    if last_exc:
-        logger.exception("Pollinations try-on image generation failed after retries", exc_info=last_exc)
-        return None, f"Pollinations: {_short_err(last_exc)}"
-    return None, "Pollinations: unknown error"
+    try:
+        async with httpx.AsyncClient(timeout=40.0, follow_redirects=True, headers=headers) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            if not resp.content or len(resp.content) > _MAX_IMAGE_BYTES:
+                raise ValueError(f"Unexpected response size ({len(resp.content)} bytes)")
+            data_url = await asyncio.to_thread(_to_data_url, resp.content)
+            return data_url, None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Pollinations flux failed (40s timeout): %s", exc)
+        return None, f"Pollinations flux: {_short_err(exc)}"
 
 
 async def render_tryon(
@@ -423,17 +470,18 @@ async def render_tryon(
     del height_cm, waist_in
     reasons: list[str] = []
     try:
+        ordered = _ordered_items(items)
         person = await load_person_image(photo, model_photo_url)
-        thumbs = await _fetch_all(items)
+        thumbs = await _fetch_all(ordered)
 
-        # 1. Analyze selected model/user photo + garment photos with gemini-3.5-flash-lite.
+        # 1. Inspect attached model/user photo + every garment photo with gemini-3.5-flash-lite.
         prompt_text, stylist_critique, gemini_reason = await _analyze_with_gemini(
-            person, items, thumbs, fit, body_shape, body_label, model_photo_url
+            person, ordered, thumbs, fit, body_shape, body_label, model_photo_url
         )
         if gemini_reason:
             reasons.append(gemini_reason)
 
-        # 2. Generate photorealistic image via Pollinations Flux and return as base64 data URL.
+        # 2. Fetch 576x1024 full-body studio look using model=flux ONLY (40s timeout).
         data_url, pol_reason = await _render_pollinations_data_url(prompt_text)
         if data_url:
             return TryOnResult(
@@ -446,7 +494,7 @@ async def render_tryon(
         if pol_reason:
             reasons.append(pol_reason)
 
-        # 3. Graceful lookbook fallback if image fetch fails after retries.
+        # 3. Graceful lookbook fallback to the real model portrait + selected garment cards.
         return TryOnResult(
             image_url=None,
             method="local",

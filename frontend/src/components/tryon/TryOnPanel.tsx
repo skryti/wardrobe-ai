@@ -45,7 +45,7 @@ export default function TryOnPanel({ items, gender, fit }: Props) {
   const stageModelLabel = usingCustom ? 'Your Photo' : `${activeModel.name} · ${activeModel.bodyLabel}`;
 
   // Clear previously rendered look whenever outfit items, model, fit, or uploaded photo changes.
-  const signature = `${itemIds.join(',')}|${selectedId}|${fit}|${userPhoto?.url ?? ''}`;
+  const signature = `${itemIds.join(',')}|${selectedId}|${fit}|${usingCustom && userPhoto ? userPhoto.url : ''}`;
   useEffect(() => {
     seq.current += 1;
     setRendered(null);
@@ -137,6 +137,13 @@ export default function TryOnPanel({ items, gender, fit }: Props) {
         view={view}
         onView={setView}
       />
+
+      {rendered?.stylist_critique && (
+        <div className="rounded-xl border border-line bg-ivory/60 px-4 py-3 text-xs">
+          <p className="font-semibold text-ink">AI Stylist Feedback</p>
+          <p className="mt-1 leading-relaxed text-muted">{rendered.stylist_critique}</p>
+        </div>
+      )}
 
       <button
         type="button"
