@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { LayoutGrid, Ruler, Shirt, Sparkles, UserRound } from 'lucide-react';
-import type { BodyShape, Fit, Outfit, StyleGender } from '../../types';
+import type { BodyShape, Fit, Outfit, StyleGender, WardrobeItem } from '../../types';
 import { FIT_LABELS } from '../../types';
 import { pageMotion } from '../../lib/motion';
 import TryOnPanel from '../tryon/TryOnPanel';
@@ -106,16 +106,10 @@ export default function PreviewPanel({
   outfit,
   gender,
   fitOverride,
-  onFitOverride,
   bodyShape,
-  onBodyShape,
   heightCm,
-  onHeightCm,
-  waistIn,
-  onWaistIn,
   tab: controlledTab,
   onTab,
-  tryOnTrigger,
   loading,
   onGenerate,
   onDiy,
@@ -126,6 +120,11 @@ export default function PreviewPanel({
 
   const activeFit: Fit = fitOverride ?? outfit?.top?.fit ?? outfit?.outerwear?.fit ?? 'regular';
   const note = outfit ? proportionNote(outfit, activeFit, bodyShape, heightCm) : '';
+  const outfitItems: WardrobeItem[] = outfit
+    ? [outfit.top, outfit.outerwear, outfit.bottom, outfit.footwear, ...outfit.accessories].filter(
+        (x): x is WardrobeItem => Boolean(x),
+      )
+    : [];
 
   return (
     <section className="card p-5 sm:p-6" aria-label="Outfit preview">
@@ -167,19 +166,7 @@ export default function PreviewPanel({
               <FlatLayBoard outfit={outfit} fitNote={note} />
             </div>
           ) : (
-            <TryOnPanel
-              outfit={outfit}
-              gender={gender}
-              fitOverride={fitOverride}
-              onFitOverride={onFitOverride}
-              bodyShape={bodyShape}
-              onBodyShape={onBodyShape}
-              heightCm={heightCm}
-              onHeightCm={onHeightCm}
-              waistIn={waistIn}
-              onWaistIn={onWaistIn}
-              tryOnTrigger={tryOnTrigger}
-            />
+            <TryOnPanel items={outfitItems} gender={gender} fit={activeFit} />
           )}
         </motion.div>
       </AnimatePresence>
