@@ -95,15 +95,18 @@ export type WeatherIcon = 'clear' | 'clouds' | 'rain' | 'drizzle' | 'storm' | 's
 export interface Weather {
   city: string;
   country: string | null;
-  temp_c: number;
-  feels_like_c: number;
-  condition: string; // short, e.g. "Clear"
+  temp_c: number | null;
+  feels_like_c: number | null;
+  condition: string; // short, e.g. "Clear" or "Unavailable"
   description: string; // longer, e.g. "clear sky"
-  humidity: number;
-  wind_kph: number;
+  humidity: number | null;
+  wind_kph: number | null;
   is_rainy: boolean;
+  is_live: boolean;
+  is_day?: boolean | null;
   icon: WeatherIcon;
-  source: 'openweathermap' | 'open-meteo' | 'mock';
+  source: 'openweathermap' | 'open-meteo' | 'unavailable';
+  error?: string | null;
 }
 
 export type ScanMode = 'auto' | 'single' | 'outfit';

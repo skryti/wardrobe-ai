@@ -50,10 +50,14 @@ function WeatherBlock({ weather, city }: { weather: Weather | null; city: string
           {weather?.city ?? city}
         </p>
         {weather ? (
-          <p className="mt-0.5">
-            <span className="heading-serif text-4xl">{Math.round(weather.temp_c)}&deg;C</span>
-            <span className="ml-2 text-sm text-muted capitalize">{weather.condition}</span>
-          </p>
+          weather.is_live && weather.temp_c !== null ? (
+            <p className="mt-0.5">
+              <span className="heading-serif text-4xl">{Math.round(weather.temp_c)}&deg;C</span>
+              <span className="ml-2 text-sm text-muted capitalize">{weather.condition}</span>
+            </p>
+          ) : (
+            <p className="mt-0.5 text-sm font-medium text-muted">Weather unavailable</p>
+          )
         ) : (
           <div className="skeleton mt-1 h-8 w-32" />
         )}
@@ -169,7 +173,11 @@ export default function TodaysLook() {
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line bg-ivory/60 px-5 py-4 sm:px-6">
           <WeatherBlock weather={w} city={city} />
           <p className="max-w-xs text-xs leading-relaxed text-muted">
-            {w ? `Feels like ${Math.round(w.feels_like_c)}°C · ${w.description}. ` : ''}
+            {w && w.is_live && w.feels_like_c !== null
+              ? `Feels like ${Math.round(w.feels_like_c)}°C · ${w.description}. `
+              : w && !w.is_live
+                ? 'Live weather unavailable. '
+                : ''}
             Styled from your clean pieces only.
           </p>
         </div>

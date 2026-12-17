@@ -4,10 +4,10 @@ import {
   analyzePurchase as localAnalyzePurchase,
   fetchOpenMeteo,
   heuristicScan,
-  mockWeather,
   planTrip as localPlanTrip,
   recommendOutfit as localRecommend,
   scoreOutfit as localScore,
+  unavailableWeather,
 } from '../lib/localEngine';
 import { downscaleImage, uid } from '../lib/utils';
 import type {
@@ -71,7 +71,7 @@ async function request<T>(path: string, opts: ReqOpts): Promise<T> {
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { method: opts.method ?? 'GET', headers, body, signal: ctrl.signal });
+    res = await fetch(`${API_BASE}${path}`, { method: opts.method ?? 'GET', headers, body, signal: ctrl.signal, cache: 'no-store' });
   } catch {
     online = false;
     throw new Unreachable('Backend unreachable');
@@ -250,10 +250,20 @@ function offlineStatus(): SystemStatus {
 /* ------------------------------------------------------------------ */
 
 async function getWeatherImpl(city: string): Promise<Weather> {
-  return withFallback(
-    () => request<Weather>(`/api/weather?city=${encodeURIComponent(city)}`, { timeout: TIMEOUT.crud }),
-    async () => (await fetchOpenMeteo(city)) ?? mockWeather(city),
-  );
+  try {
+    const w = await request<Weather>(`/api/weather?city=${encodeURIComponent(city)}&_=${Date.now()}`, {
+      timeout: TIMEOUT.crud,
+    });
+    if (w.is_live && w.temp_c !== null) return w;
+    // Backend could not fetch live weather (e.g. cloud IP rate-limited); try browser-direct Open-Meteo.
+    const direct = await fetchOpenMeteo(city);
+    return direct ?? w;
+  } catch (err) {
+    if (err instanceof Unreachable) {
+      return (await fetchOpenMeteo(city)) ?? unavailableWeather(city, 'Backend unreachable and live weather lookup failed');
+    }
+    throw err;
+  }
 }
 
 export const api = {

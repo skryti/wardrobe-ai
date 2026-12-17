@@ -33,6 +33,7 @@ export function SourceBadge({ source }: { source: Outfit['source'] }) {
 }
 
 function weatherHint(w: Weather): string {
+  if (!w.is_live || w.temp_c === null) return 'Live weather unavailable — styling without temperature bias';
   if (w.is_rainy) return 'Rain expected — darker bottoms and boots favoured';
   if (w.temp_c >= 26) return 'Warm — heavy layers skipped';
   if (w.temp_c <= 16) return 'Cool — an extra layer will be added';
@@ -57,7 +58,8 @@ interface Props {
 }
 
 export default function ControlsPanel(p: Props) {
-  const WeatherIcon = p.weather?.is_rainy ? CloudRain : p.weather && p.weather.temp_c >= 26 ? Sun : Wind;
+  const liveTemp = p.weather?.is_live && p.weather.temp_c !== null ? p.weather.temp_c : null;
+  const WeatherIcon = p.weather?.is_rainy ? CloudRain : liveTemp !== null && liveTemp >= 26 ? Sun : Wind;
   return (
     <section className="card p-5 sm:p-6" aria-label="Outfit controls">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -112,7 +114,9 @@ export default function ControlsPanel(p: Props) {
                 <p className="text-sm font-semibold text-ink">Adapt to local weather</p>
                 <p className="truncate text-xs text-muted">
                   {p.weather
-                    ? `${p.weather.city || p.city} · ${Math.round(p.weather.temp_c)}°C ${p.weather.condition} — ${weatherHint(p.weather)}`
+                    ? liveTemp !== null
+                      ? `${p.weather.city || p.city} · ${Math.round(liveTemp)}°C ${p.weather.condition} — ${weatherHint(p.weather)}`
+                      : `${p.weather.city || p.city} · Weather unavailable`
                     : `Fetching conditions for ${p.city}…`}
                 </p>
               </div>

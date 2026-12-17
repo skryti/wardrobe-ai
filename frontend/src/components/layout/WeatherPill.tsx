@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudRain, MapPin, Snowflake, Sun } from 'lucide-react';
+import { Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudRain, MapPin, Moon, RefreshCw, Snowflake, Sun } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { cn } from '../../lib/utils';
@@ -20,7 +20,7 @@ const ICONS: Record<WeatherIcon, LucideIcon> = {
 const SUGGESTIONS = ['Gwalior', 'Delhi', 'Mumbai', 'Bengaluru', 'London', 'New York'];
 
 export default function WeatherPill() {
-  const { city, setCity, weather, weatherLoading } = useApp();
+  const { city, setCity, weather, weatherLoading, refreshWeather } = useApp();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(city);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -58,7 +58,13 @@ export default function WeatherPill() {
     }
   };
 
-  const Icon = weather ? ICONS[weather.icon] ?? Cloud : Cloud;
+  const hasLiveTemp = Boolean(weather && weather.is_live && weather.temp_c !== null);
+  const Icon =
+    weather && weather.icon === 'clear' && weather.is_day === false
+      ? Moon
+      : weather
+        ? ICONS[weather.icon] ?? Cloud
+        : Cloud;
   const showSkeleton = weatherLoading && !weather;
 
   return (
@@ -68,7 +74,11 @@ export default function WeatherPill() {
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={weather ? `Weather in ${weather.city}: ${Math.round(weather.temp_c)} degrees, ${weather.condition}. Change city` : 'Change city'}
+        aria-label={
+          hasLiveTemp && weather
+            ? `Weather in ${weather.city}: ${Math.round(weather.temp_c!)} degrees, ${weather.condition}. Change city`
+            : `Weather unavailable for ${weather?.city ?? city}. Change city`
+        }
         className={cn(
           'flex h-10 items-center gap-2 rounded-full border border-line bg-surface px-3 text-sm font-medium text-ink-soft shadow-soft transition hover:border-gray-300 hover:text-ink',
           weatherLoading && weather ? 'opacity-80' : '',
@@ -84,16 +94,26 @@ export default function WeatherPill() {
             <Icon size={17} strokeWidth={1.75} className="text-amber-600" aria-hidden />
             <span className="hidden whitespace-nowrap sm:inline">
               {weather ? (
-                <>
-                  <span className="text-ink">{weather.city}</span>
-                  <span className="mx-1.5 text-muted-light">·</span>
-                  {Math.round(weather.temp_c)}°C <span className="text-muted">{weather.condition}</span>
-                </>
+                hasLiveTemp && weather.temp_c !== null ? (
+                  <>
+                    <span className="text-ink">{weather.city}</span>
+                    <span className="mx-1.5 text-muted-light">·</span>
+                    {Math.round(weather.temp_c)}°C <span className="text-muted">{weather.condition}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-ink">{weather.city}</span>
+                    <span className="mx-1.5 text-muted-light">·</span>
+                    <span className="text-muted">Weather unavailable</span>
+                  </>
+                )
               ) : (
                 city
               )}
             </span>
-            <span className="whitespace-nowrap sm:hidden">{weather ? `${Math.round(weather.temp_c)}°` : city.slice(0, 3)}</span>
+            <span className="whitespace-nowrap sm:hidden">
+              {hasLiveTemp && weather && weather.temp_c !== null ? `${Math.round(weather.temp_c)}°` : `${city.slice(0, 3)} · --`}
+            </span>
           </>
         )}
       </button>
@@ -126,7 +146,21 @@ export default function WeatherPill() {
                   autoComplete="off"
                 />
               </div>
-              <p className="mt-2 text-[11px] text-muted">Press Enter to apply, Esc to cancel.</p>
+              <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted">
+                <span>Press Enter to apply, Esc to cancel.</span>
+                <button
+                  type="button"
+                  onClick={() => void refreshWeather()}
+                  className="inline-flex items-center gap-1 font-medium text-accent-700 hover:underline"
+                >
+                  <RefreshCw size={11} strokeWidth={2} className={weatherLoading ? 'animate-spin' : ''} /> Refresh
+                </button>
+              </div>
+              {weather && !hasLiveTemp && (
+                <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                  Live weather unavailable{weather.error ? ` (${weather.error.slice(0, 80)})` : ''}.
+                </p>
+              )}
             </form>
             <div className="mt-3 flex flex-wrap gap-1.5">
               {SUGGESTIONS.map((s) => (

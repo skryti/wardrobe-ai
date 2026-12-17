@@ -248,7 +248,9 @@ async def delete_item(item_id: str):
 
 # --------------------------------------------------------------------------- weather
 @app.get("/api/weather", response_model=Weather, tags=["Weather"], summary="Current weather for a city")
-async def weather(city: str = Query(config.DEFAULT_CITY, max_length=80)):
+async def weather(response: Response, city: str = Query(config.DEFAULT_CITY, max_length=80)):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
     return await get_weather(city)
 
 

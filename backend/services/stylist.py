@@ -178,10 +178,18 @@ def _jitter(variant: int, item_id: str) -> float:
     return (_seed(variant, item_id) % 1000) / 1000.0 - 0.5
 
 
-def _temp(weather: Optional[Weather]) -> Optional[float]:
-    if weather is None:
+def _live_weather(weather: Optional[Weather]) -> Optional[Weather]:
+    if weather is None or not weather.is_live or weather.temp_c is None:
         return None
-    return (weather.temp_c + weather.feels_like_c) / 2.0
+    return weather
+
+
+def _temp(weather: Optional[Weather]) -> Optional[float]:
+    live = _live_weather(weather)
+    if live is None or live.temp_c is None:
+        return None
+    feels = live.feels_like_c if live.feels_like_c is not None else live.temp_c
+    return (live.temp_c + feels) / 2.0
 
 
 @lru_cache(maxsize=2048)
@@ -706,6 +714,7 @@ def score_outfit(
     weather: Optional[Weather],
     all_items: Optional[list[WardrobeItem]] = None,
 ) -> OutfitRating:
+    weather = _live_weather(weather)
     harmony = harmony_for(selected)
     h = harmony.score if selected else 5.0
     o = _occasion_fit(selected, occasion)
@@ -763,6 +772,7 @@ def _title(occasion: str, mood: str, weather: Optional[Weather], variant: int) -
 
 
 def recommend_outfit(items: list[WardrobeItem], req: RecommendRequest, weather: Optional[Weather]) -> Outfit:
+    weather = _live_weather(weather)
     clean = _clean(items, req.gender)
     occasion, mood = req.occasion, req.mood
     top, outer, bottom, shoe, accs = _select(clean, occasion, mood, weather, req.variant)
@@ -872,6 +882,7 @@ def _diverse_pick(pool: list[WardrobeItem], scorer, count: int, min_count: int =
 
 
 def plan_trip(items: list[WardrobeItem], req: TripRequest, weather: Optional[Weather]) -> PackingPlan:
+    weather = _live_weather(weather)
     clean = _clean(items)
     kind = _trip_kind(req.description)
     main_occ = _KIND_OCCASION[kind]

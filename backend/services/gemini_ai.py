@@ -338,10 +338,18 @@ def _closet_lines(items: list[WardrobeItem]) -> str:
     )
 
 
+def _live_weather(w: Optional[Weather]) -> Optional[Weather]:
+    if w is None or not w.is_live or w.temp_c is None:
+        return None
+    return w
+
+
 def _weather_line(w: Optional[Weather]) -> str:
-    if w is None:
+    w = _live_weather(w)
+    if w is None or w.temp_c is None:
         return "Weather: unknown (do not assume any)."
-    return f"Weather in {w.city}: {w.temp_c:.0f}C (feels {w.feels_like_c:.0f}C), {w.description}, {'raining' if w.is_rainy else 'dry'}."
+    feels = w.feels_like_c if w.feels_like_c is not None else w.temp_c
+    return f"Weather in {w.city}: {w.temp_c:.0f}C (feels {feels:.0f}C), {w.description}, {'raining' if w.is_rainy else 'dry'}."
 
 
 def _body_line(body_shape: Optional[str], height_cm: Optional[float], waist_in: Optional[float], fit: Optional[str]) -> str:
@@ -439,6 +447,7 @@ def _rating_from_schema(r: RatingSchema, selected: list[WardrobeItem], fallback:
 
 
 async def generate_outfit(items: list[WardrobeItem], req: RecommendRequest, weather: Optional[Weather]) -> Outfit:
+    weather = _live_weather(weather)
     fallback = stylist.recommend_outfit(items, req, weather)
     try:
         clean = stylist._clean(items, req.gender)  # noqa: SLF001
@@ -496,7 +505,11 @@ Rules
             if it is not None and it.category == "Accessories" and it not in accs:
                 accs.append(it)
         accs = accs[:3]
-        t = None if weather is None or not req.adapt_weather else (weather.temp_c + weather.feels_like_c) / 2
+        t = (
+            None
+            if weather is None or not req.adapt_weather or weather.temp_c is None
+            else (weather.temp_c + (weather.feels_like_c if weather.feels_like_c is not None else weather.temp_c)) / 2
+        )
         if outer is not None and t is not None and t >= 26 and outer.warmth >= 3:
             outer = None
 
@@ -543,6 +556,7 @@ async def rate_outfit(
     waist_in: Optional[float] = None,
     fit: Optional[str] = None,
 ) -> OutfitRating:
+    weather = _live_weather(weather)
     fallback = stylist.score_outfit(selected, occasion, weather, all_items)
     try:
         if not is_configured() or not selected:
@@ -583,6 +597,7 @@ advice: EXACTLY ONE actionable proportion and styling sentence tailored to the u
 
 # --------------------------------------------------------------------------- trips
 async def plan_trip(items: list[WardrobeItem], req: TripRequest, weather: Optional[Weather]) -> PackingPlan:
+    weather = _live_weather(weather)
     fallback = stylist.plan_trip(items, req, weather)
     try:
         clean = [i for i in items if i.status == "Clean"]

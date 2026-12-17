@@ -124,15 +124,18 @@ class WardrobeStats(BaseModel):
 class Weather(BaseModel):
     city: str
     country: Optional[str] = None
-    temp_c: float
-    feels_like_c: float
-    condition: str
-    description: str
-    humidity: int
-    wind_kph: float
-    is_rainy: bool
-    icon: WeatherIcon
-    source: Literal["openweathermap", "open-meteo", "mock"]
+    temp_c: Optional[float] = None
+    feels_like_c: Optional[float] = None
+    condition: str = "Unavailable"
+    description: str = "Live weather unavailable"
+    humidity: Optional[int] = None
+    wind_kph: Optional[float] = None
+    is_rainy: bool = False
+    is_live: bool = True
+    is_day: Optional[bool] = None
+    icon: WeatherIcon = "mist"
+    source: Literal["openweathermap", "open-meteo", "unavailable"] = "open-meteo"
+    error: Optional[str] = None
 
 
 # --------------------------------------------------------------------------- scanning

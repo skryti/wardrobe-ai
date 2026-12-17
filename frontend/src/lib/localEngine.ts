@@ -190,8 +190,14 @@ function pairClash(a: WardrobeItem, b: WardrobeItem): number {
   return -1.8;
 }
 
+function liveWeather(w: Weather | null): (Weather & { temp_c: number }) | null {
+  if (!w || !w.is_live || w.temp_c === null) return null;
+  return w as Weather & { temp_c: number };
+}
+
 function itemScore(item: WardrobeItem, ctx: Ctx, chosen: WardrobeItem[]): number {
-  const { occasion, mood, weather, variant } = ctx;
+  const { occasion, mood, variant } = ctx;
+  const weather = liveWeather(ctx.weather);
   let s = 0;
   s += formalityFit(item.formality, occasion) * 3;
   if (item.occasion === occasion) s += 2;
@@ -279,10 +285,11 @@ function pickOutfitItems(items: WardrobeItem[], ctx: Ctx) {
   const bottoms = clean.filter((i) => i.category === 'Bottoms');
   const shoes = clean.filter((i) => i.category === 'Footwear');
   const accs = clean.filter((i) => i.category === 'Accessories');
-  const temp = ctx.weather?.temp_c ?? null;
+  const live = liveWeather(ctx.weather);
+  const temp = live?.temp_c ?? null;
   const warm = temp !== null && temp >= 26;
   const cold = temp !== null && temp <= 16;
-  const rainy = !!ctx.weather?.is_rainy;
+  const rainy = !!live?.is_rainy;
 
   let topPool = tops.filter((i) => !HEAVY_OUTER.includes(i.type));
   if (warm) topPool = topPool.filter((i) => i.warmth < 3);
@@ -334,7 +341,7 @@ function pickOutfitItems(items: WardrobeItem[], ctx: Ctx) {
       const ty = a.type;
       if (ty === 'Sunglasses') {
         if (rainy) sc -= 4;
-        else if (ctx.weather && ctx.weather.icon === 'clear' && ctx.weather.temp_c >= 20) sc += 2.2;
+        else if (live && live.icon === 'clear' && live.temp_c >= 20) sc += 2.2;
       }
       if (ty === 'Watch' && (ctx.occasion === 'Formal / Presentation' || ctx.occasion === 'Smart Casual')) sc += 1.5;
       if (ty === 'Belt' && bottom && ['Trousers', 'Chinos', 'Jeans'].includes(bottom.type)) sc += ctx.occasion === 'College / Everyday' ? 0.3 : 1.6;
@@ -375,17 +382,18 @@ const MOOD_PHRASE: Record<Mood, string> = {
 };
 
 function weatherPhrase(w: Weather | null): string {
-  if (!w) return '';
-  const t = Math.round(w.temp_c);
-  if (w.is_rainy) return `With rain in ${w.city} at ${t}°C, darker bottoms and sturdier shoes keep you comfortable.`;
-  if (w.temp_c >= 26) return `At ${t}°C in ${w.city}, breathable light layers keep things cool.`;
-  if (w.temp_c <= 16) return `At ${t}°C in ${w.city}, an extra layer keeps you warm.`;
-  return `${t}°C and ${w.condition.toLowerCase()} in ${w.city} is easy dressing weather.`;
+  const live = liveWeather(w);
+  if (!live) return '';
+  const t = Math.round(live.temp_c);
+  if (live.is_rainy) return `With rain in ${live.city} at ${t}°C, darker bottoms and sturdier shoes keep you comfortable.`;
+  if (live.temp_c >= 26) return `At ${t}°C in ${live.city}, breathable light layers keep things cool.`;
+  if (live.temp_c <= 16) return `At ${t}°C in ${live.city}, an extra layer keeps you warm.`;
+  return `${t}°C and ${live.condition.toLowerCase()} in ${live.city} is easy dressing weather.`;
 }
 
 export function recommendOutfit(items: WardrobeItem[], req: RecommendRequest, weather: Weather | null): Outfit {
   const scoped = filterGender(items, req.gender);
-  const w = req.adapt_weather ? weather : null;
+  const w = req.adapt_weather ? liveWeather(weather) : null;
   const ctx: Ctx = { occasion: req.occasion, mood: req.mood, weather: w, variant: req.variant ?? 0 };
   const pick = pickOutfitItems(scoped, ctx);
   const selected = [pick.top, pick.outerwear, pick.bottom, pick.footwear, ...pick.accessories].filter(
@@ -521,11 +529,12 @@ function suggestAddition(
     const w = find('Watch');
     if (w) parts.push(w);
   }
-  if (weather && weather.icon === 'clear' && weather.temp_c >= 24 && !has('Sunglasses') && parts.length < 2) {
+  const live = liveWeather(weather);
+  if (live && live.icon === 'clear' && live.temp_c >= 24 && !has('Sunglasses') && parts.length < 2) {
     const g = find('Sunglasses');
     if (g) parts.push(g);
   }
-  if (weather && weather.temp_c <= 16 && !selected.some((s) => isOuterwear(s))) {
+  if (live && live.temp_c <= 16 && !selected.some((s) => isOuterwear(s))) {
     const o = free.find((i) => isOuterwear(i) && i.warmth >= 3);
     if (o) parts.unshift(o);
   }
@@ -566,14 +575,15 @@ export function scoreOutfit(
     occScore = clamp(3.5 + avg * 6.3, 3.5, 9.8);
   }
 
+  const liveW = liveWeather(weather);
   let weatherScore = 8;
-  if (weather) {
+  if (liveW) {
     const layers = selected.filter((i) => i.category === 'Tops');
     const actual = layers.reduce((a, i) => a + i.warmth, 0);
-    const diff = Math.abs(actual - idealWarmth(weather.temp_c));
+    const diff = Math.abs(actual - idealWarmth(liveW.temp_c));
     weatherScore = 10 - diff * 2.1;
     const shoes = selected.find((i) => i.category === 'Footwear');
-    if (weather.is_rainy && shoes) weatherScore += shoes.type === 'Boots' ? 0.6 : hexToHsl(shoes.color_hex).l > 0.75 ? -1 : 0;
+    if (liveW.is_rainy && shoes) weatherScore += shoes.type === 'Boots' ? 0.6 : hexToHsl(shoes.color_hex).l > 0.75 ? -1 : 0;
     weatherScore = clamp(weatherScore, 4, 9.8);
   }
 
@@ -630,14 +640,15 @@ function inferOccasion(desc: string): { occasion: Occasion; labels: string[] } {
 }
 
 export function planTrip(items: WardrobeItem[], req: TripRequest, weather: Weather | null): PackingPlan {
+  const live = liveWeather(weather);
   const { occasion, labels } = inferOccasion(req.description);
   const days = clamp(Math.round(req.days || 1), 1, 10);
   const mood: Mood = occasion === 'Formal / Presentation' ? 'Sharp' : occasion === 'Party / Night Out' ? 'Bold' : 'Minimal & Clean';
-  const ctx: Ctx = { occasion, mood, weather, variant: 0 };
+  const ctx: Ctx = { occasion, mood, weather: live, variant: 0 };
   const clean = items.filter(isClean);
-  const cold = !!weather && weather.temp_c <= 16;
-  const warm = !!weather && weather.temp_c >= 26;
-  const wantOuter = cold || !!weather?.is_rainy || occasion === 'Formal / Presentation';
+  const cold = !!live && live.temp_c <= 16;
+  const warm = !!live && live.temp_c >= 26;
+  const wantOuter = cold || !!live?.is_rainy || occasion === 'Formal / Presentation';
 
   const rank = (cat: Category, filter?: (i: WardrobeItem) => boolean) =>
     clean
@@ -695,15 +706,15 @@ export function planTrip(items: WardrobeItem[], req: TripRequest, weather: Weath
   const tips: string[] = [
     `Every piece is clean and ready — ${capsule.length} items cover ${outfitCount} outfits, so you can travel light.`,
   ];
-  if (weather) {
+  if (live) {
     tips.push(
-      weather.is_rainy
-        ? `Rain is forecast in ${weather.city}; keep boots or darker bottoms accessible and pack a light layer.`
+      live.is_rainy
+        ? `Rain is forecast in ${live.city}; keep boots or darker bottoms accessible and pack a light layer.`
         : warm
-          ? `${weather.city} is warm at ${Math.round(weather.temp_c)}°C, so the capsule leans on breathable, lighter pieces.`
+          ? `${live.city} is warm at ${Math.round(live.temp_c)}°C, so the capsule leans on breathable, lighter pieces.`
           : cold
-            ? `${weather.city} is chilly at ${Math.round(weather.temp_c)}°C; layer the jacket over your tops.`
-            : `${weather.city} sits at ${Math.round(weather.temp_c)}°C, which is easy to layer either way.`,
+            ? `${live.city} is chilly at ${Math.round(live.temp_c)}°C; layer the jacket over your tops.`
+            : `${live.city} sits at ${Math.round(live.temp_c)}°C, which is easy to layer either way.`,
     );
   }
   tips.push('Roll tops and keep shoes in a separate bag so the capsule stays crisp on arrival.');
@@ -850,32 +861,37 @@ export function analyzePurchase(detected: DetectedItem, items: WardrobeItem[], i
 /* Weather                                                             */
 /* ------------------------------------------------------------------ */
 
-const MOCK_CONDITIONS: { condition: string; description: string; icon: WeatherIcon; rainy: boolean }[] = [
-  { condition: 'Clear', description: 'clear sky', icon: 'clear', rainy: false },
-  { condition: 'Clear', description: 'sunny', icon: 'clear', rainy: false },
-  { condition: 'Clouds', description: 'scattered clouds', icon: 'clouds', rainy: false },
-  { condition: 'Clear', description: 'mostly clear', icon: 'clear', rainy: false },
-  { condition: 'Clouds', description: 'partly cloudy', icon: 'clouds', rainy: false },
-];
+const FALLBACK_COORDS: Record<string, { latitude: number; longitude: number; name: string; country: string }> = {
+  gwalior: { latitude: 26.22983, longitude: 78.17337, name: 'Gwalior', country: 'IN' },
+  delhi: { latitude: 28.65195, longitude: 77.23149, name: 'Delhi', country: 'IN' },
+  'new delhi': { latitude: 28.6139, longitude: 77.209, name: 'New Delhi', country: 'IN' },
+  mumbai: { latitude: 19.07283, longitude: 72.88261, name: 'Mumbai', country: 'IN' },
+  bengaluru: { latitude: 12.97194, longitude: 77.59369, name: 'Bengaluru', country: 'IN' },
+  bangalore: { latitude: 12.97194, longitude: 77.59369, name: 'Bengaluru', country: 'IN' },
+  london: { latitude: 51.50853, longitude: -0.12574, name: 'London', country: 'GB' },
+  'new york': { latitude: 40.71427, longitude: -74.00597, name: 'New York', country: 'US' },
+};
 
-export function mockWeather(city: string): Weather {
-  const h = hash(lc(city.trim()));
-  const c = MOCK_CONDITIONS[h % MOCK_CONDITIONS.length];
-  const temp = 18 + (h % 15);
+export function unavailableWeather(city: string, error?: string | null): Weather {
   return {
     city: city.trim() || 'Gwalior',
     country: null,
-    temp_c: temp,
-    feels_like_c: temp + ((h >> 4) % 3) - 1,
-    condition: c.condition,
-    description: c.description,
-    humidity: 35 + ((h >> 6) % 40),
-    wind_kph: 6 + ((h >> 9) % 14),
-    is_rainy: c.rainy,
-    icon: c.icon,
-    source: 'mock',
+    temp_c: null,
+    feels_like_c: null,
+    condition: 'Unavailable',
+    description: 'Live weather unavailable',
+    humidity: null,
+    wind_kph: null,
+    is_rainy: false,
+    is_live: false,
+    is_day: null,
+    icon: 'mist',
+    source: 'unavailable',
+    error: error ?? null,
   };
 }
+
+export const mockWeather = unavailableWeather;
 
 function mapWmo(code: number): { condition: string; description: string; icon: WeatherIcon; rainy: boolean } {
   if (code === 0) return { condition: 'Clear', description: 'clear sky', icon: 'clear', rainy: false };
@@ -889,11 +905,11 @@ function mapWmo(code: number): { condition: string; description: string; icon: W
   return { condition: 'Clouds', description: 'cloudy', icon: 'clouds', rainy: false };
 }
 
-async function fetchJson<T>(url: string, timeoutMs = 5000): Promise<T> {
+async function fetchJson<T>(url: string, timeoutMs = 8000): Promise<T> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: ctrl.signal });
+    const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as T;
   } finally {
@@ -901,41 +917,52 @@ async function fetchJson<T>(url: string, timeoutMs = 5000): Promise<T> {
   }
 }
 
-/** Keyless browser-direct weather lookup via Open-Meteo. Returns null on any failure. */
+/** Keyless browser-direct current weather lookup via Open-Meteo (Celsius, local timezone). Returns null on failure. */
 export async function fetchOpenMeteo(city: string): Promise<Weather | null> {
   try {
-    const geo = await fetchJson<{ results?: { name: string; country?: string; latitude: number; longitude: number }[] }>(
-      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`,
-    );
-    const place = geo.results?.[0];
+    let place: { name: string; country?: string; latitude: number; longitude: number } | undefined;
+    try {
+      const geo = await fetchJson<{ results?: { name: string; country?: string; latitude: number; longitude: number }[] }>(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`,
+      );
+      place = geo.results?.[0];
+    } catch {
+      /* fall through to built-in coordinates for common cities */
+    }
+    if (!place) place = FALLBACK_COORDS[city.trim().toLowerCase()];
     if (!place) return null;
+
     const data = await fetchJson<{
       current?: {
         temperature_2m: number;
-        apparent_temperature: number;
-        relative_humidity_2m: number;
-        weather_code: number;
-        wind_speed_10m: number;
-        precipitation: number;
+        apparent_temperature?: number;
+        relative_humidity_2m?: number;
+        weather_code?: number;
+        wind_speed_10m?: number;
+        precipitation?: number;
+        is_day?: number;
       };
     }>(
-      `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation`,
+      `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation,is_day&timezone=auto&temperature_unit=celsius`,
     );
     const cur = data.current;
-    if (!cur) return null;
-    const m = mapWmo(cur.weather_code);
+    if (!cur || typeof cur.temperature_2m !== 'number') return null;
+    const m = mapWmo(cur.weather_code ?? 0);
     return {
       city: place.name,
       country: place.country ?? null,
       temp_c: Math.round(cur.temperature_2m * 10) / 10,
-      feels_like_c: Math.round(cur.apparent_temperature * 10) / 10,
+      feels_like_c: Math.round((cur.apparent_temperature ?? cur.temperature_2m) * 10) / 10,
       condition: m.condition,
       description: m.description,
-      humidity: Math.round(cur.relative_humidity_2m),
-      wind_kph: Math.round(cur.wind_speed_10m),
-      is_rainy: m.rainy || cur.precipitation > 0.2,
+      humidity: Math.round(cur.relative_humidity_2m ?? 50),
+      wind_kph: Math.round(cur.wind_speed_10m ?? 0),
+      is_rainy: m.rainy || (cur.precipitation ?? 0) > 0.2,
+      is_live: true,
+      is_day: typeof cur.is_day === 'number' ? cur.is_day === 1 : null,
       icon: m.icon,
       source: 'open-meteo',
+      error: null,
     };
   } catch {
     return null;

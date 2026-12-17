@@ -184,7 +184,7 @@ export default function TripPlanner() {
               <div>
                 <div className="mb-3 flex flex-wrap items-center gap-2">
                   <span className="badge-ai"><Cpu size={12} strokeWidth={1.75} />{plan.source === 'gemini' ? 'Gemini' : plan.source === 'rules' ? 'Rules engine' : 'On-device engine'}</span>
-                  {plan.weather && (
+                  {plan.weather && plan.weather.is_live && plan.weather.temp_c !== null && (
                     <span className="chip">
                       <WeatherGlyph size={14} strokeWidth={1.75} className="text-amber-600" />
                       {plan.weather.city} · {Math.round(plan.weather.temp_c)}°C {plan.weather.condition}
